@@ -395,6 +395,11 @@ void Camera::update_config(int type, const std::string &id, const std::string &i
 // The core sets the cameras from its options; nothing to pick here
 void init_default_cameras(Config &cfg) {}
 
+// The core's cameras are RetroArch's, which has none to list by name
+std::vector<std::string> get_camera_names() {
+    return {};
+}
+
 // As the standalone's: each camera takes its type, image and colour from the core options
 void CameraState::apply_config(Config &cfg) {
     const std::lock_guard lock(config_mutex);
