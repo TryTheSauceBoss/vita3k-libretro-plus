@@ -1925,7 +1925,11 @@ bool VKSurfaceCache::try_transfer_depth_gpu(Address src_address, Address dst_add
 
     vk::SubmitInfo submit_info{};
     submit_info.setCommandBuffers(transfer_cmd);
+#ifdef BUILD_LIBRETRO
+    state.locked_queue_submit(state.general_queue, submit_info, fence);
+#else
     state.general_queue.submit(submit_info, fence);
+#endif
 
     dst_info->depth_content_stored = true;
     dst_info->stored_copy_current = false;
@@ -2807,7 +2811,11 @@ bool VKSurfaceCache::check_for_surface(MemState &mem, Address source_address, Ca
         // submit this command
         vk::SubmitInfo submit_info{};
         submit_info.setCommandBuffers(surface_cmd);
+#ifdef BUILD_LIBRETRO
+        state.locked_queue_submit(state.general_queue, submit_info, fence);
+#else
         state.general_queue.submit(submit_info, fence);
+#endif
 
         // now we need to wait for the fence, then destroy it along with the command buffer
         // to prevent memory leaks
@@ -2877,7 +2885,11 @@ void VKSurfaceCache::submit_immediate_surface_sync(ColorSurfaceCacheInfo &surfac
     // submit this command
     vk::SubmitInfo submit_info{};
     submit_info.setCommandBuffers(surface_cmd);
+#ifdef BUILD_LIBRETRO
+    state.locked_queue_submit(state.general_queue, submit_info, fence);
+#else
     state.general_queue.submit(submit_info, fence);
+#endif
 
     if (mem != nullptr) {
         // synchronous completion: the caller (a CPU operation like sceGxmTransfer) needs the
@@ -3307,8 +3319,8 @@ ColorSurfaceCacheInfo *VKSurfaceCache::perform_surface_sync() {
     if (clamp_sync) {
         const uint32_t block_size = static_cast<uint32_t>(vk::blockSize(sync_format));
         copy.bufferOffset = offset + (static_cast<uint32_t>(sync_y0) * pixel_stride + static_cast<uint32_t>(sync_x0)) * block_size;
-        copy.imageOffset = { sync_x0, sync_y0, 0 };
-        copy.imageExtent = { sync_w, sync_h, 1 };
+        copy.imageOffset = vk::Offset3D{ static_cast<int32_t>(sync_x0), static_cast<int32_t>(sync_y0), 0 };
+        copy.imageExtent = vk::Extent3D{ static_cast<uint32_t>(sync_w), static_cast<uint32_t>(sync_h), 1 };
     }
 
     if (tiled_layout) {
@@ -3513,7 +3525,7 @@ void VKSurfaceCache::note_cpu_write(const Address address) {
         info.last_frame_cpu_written = static_cast<VKContext *>(state.context)->frame_timestamp;
 }
 
-vk::ImageView VKSurfaceCache::sourcing_color_surface_for_presentation(Ptr<const void> address, uint32_t pitch, Viewport &viewport, PresentSurfaceInfo *present_info) {
+vk::ImageView VKSurfaceCache::sourcing_color_surface_for_presentation(Ptr<const void> address, uint32_t pitch, Viewport &viewport, PresentSurfaceInfo *present_info, vk::Image *out_image, vk::Format *out_format) {
     // get closest surface with an address below address
     auto ite = color_address_lookup.upper_bound(address.address());
     if (ite == color_address_lookup.begin()) {
@@ -3560,8 +3572,13 @@ vk::ImageView VKSurfaceCache::sourcing_color_surface_for_presentation(Ptr<const 
                 present_info->plain_rgba8 = (info.swizzle == vkutil::rgba_mapping && info.texture.format == vk::Format::eR8G8B8A8Unorm);
             }
 
-            if (info.swizzle == vkutil::rgba_mapping && info.texture.format == vk::Format::eR8G8B8A8Unorm)
+            if (out_format)
+                *out_format = info.texture.format;
+            if (info.swizzle == vkutil::rgba_mapping && info.texture.format == vk::Format::eR8G8B8A8Unorm) {
+                if (out_image)
+                    *out_image = info.texture.image;
                 return info.texture.view;
+            }
 
             if (!info.alternate_view) {
                 // create a view with the right swizzle and without gamma correction
@@ -3575,6 +3592,8 @@ vk::ImageView VKSurfaceCache::sourcing_color_surface_for_presentation(Ptr<const 
                 info.alternate_view = state.device.createImageView(view_info);
             }
 
+            if (out_image)
+                *out_image = info.texture.image;
             return info.alternate_view;
         }
     }
@@ -3623,8 +3642,8 @@ std::vector<uint32_t> VKSurfaceCache::dump_frame(Ptr<const void> address, uint32
     cmd_buffer.copyImageToBuffer(info.texture.image, vk::ImageLayout::eGeneral, temp_buff.buffer, image_copy);
 
     // this will cause a waitIdle, not an issue
+    // in the libretro core end_single_time_command holds RetroArch's queue lock around its submit
     vkutil::end_single_time_command(state.device, state.general_queue, state.general_command_pool, cmd_buffer);
-
     // on non-coherent staging memory the CPU would read stale data without an explicit invalidate
     const vk::MemoryPropertyFlags dump_mem_props = state.allocator.getAllocationMemoryProperties(temp_buff.allocation);
     if (!(dump_mem_props & vk::MemoryPropertyFlagBits::eHostCoherent))

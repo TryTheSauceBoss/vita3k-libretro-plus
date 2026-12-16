@@ -15,7 +15,7 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
 // must be first
 #define __ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__
 #endif
@@ -45,6 +45,8 @@
 #include <overlay/display_manager.h>
 
 #include <algorithm>
+#include <cstring>
+#include <map>
 #include <mutex>
 #include <unordered_set>
 
@@ -52,7 +54,7 @@
 #include <MoltenVK/mvk_vulkan.h>
 #endif
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
 #include <SDL3/SDL_system.h>
 #include <dlfcn.h>
 #include <sys/mman.h>
@@ -184,7 +186,7 @@ static uint32_t instance_api_version(const vk::detail::DispatchLoaderDynamic &di
 
 namespace renderer::vulkan {
 
-#if defined(__ANDROID__) && defined(USE_ADRENO_TOOLS)
+#if defined(__ANDROID__) && defined(USE_ADRENO_TOOLS) && !defined(BUILD_LIBRETRO)
 // need to avoid patching bcn per custom driver more than once
 static bool patch_bcn_once(void *function_to_patch) {
     static std::unordered_set<void *> patched_functions;
@@ -323,7 +325,7 @@ static bool select_queues(VKState &vk_state,
 
         // Only one DeviceQueueCreateInfo should be created per family.
         if (!found_graphics && (queue_family.queueFlags & vk::QueueFlagBits::eGraphics)
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(BUILD_LIBRETRO)
             && (queue_family.queueFlags & vk::QueueFlagBits::eTransfer)
 #endif
             && vk_state.physical_device.getSurfaceSupportKHR(i, vk_state.screen_renderer.surface)) {
@@ -374,6 +376,298 @@ static std::string get_driver_version(uint32_t vendor_id, uint32_t version_raw) 
     return fmt::format("{}.{}.{}", (version_raw >> 22) & 0x3ff, (version_raw >> 12) & 0x3ff, version_raw & 0xfff);
 }
 
+#ifdef BUILD_LIBRETRO
+// The Vulkan objects RetroArch made and lends the core (libretro_vita3k.cpp):
+// the renderer draws with the frontend's device on the frontend's queue.
+static LibretroVulkanHandles s_libretro_vk_handles;
+
+// What libretro_create_vulkan_device enabled on the device, which is all the
+// renderer may use: on a device RetroArch made itself (created stays false)
+// none of these were enabled, whatever the GPU offers.
+static struct {
+    bool created = false;
+    bool dedicated_allocations = false;
+    bool buffer_device_address = false;
+    bool standard_layout = false;
+    bool fsr = false;
+    bool rasterized_order_access = false;
+    bool shader_interlock = false;
+    bool image_format_list = false;
+    bool external_host = false;
+} s_libretro_device_support;
+} // namespace renderer::vulkan
+
+bool libretro_create_vulkan_device(LibretroVulkanDevice &out, VkInstance instance, VkPhysicalDevice gpu,
+    VkSurfaceKHR surface, PFN_vkGetInstanceProcAddr get_instance_proc_addr,
+    const char **required_extensions, unsigned num_required_extensions,
+    const VkPhysicalDeviceFeatures *required_features) {
+    auto &support = renderer::vulkan::s_libretro_device_support;
+    support = {};
+    try {
+        VULKAN_HPP_DEFAULT_DISPATCHER.init(get_instance_proc_addr);
+        const vk::Instance vk_instance(instance);
+        VULKAN_HPP_DEFAULT_DISPATCHER.init(vk_instance);
+
+        vk::PhysicalDevice physical_device(gpu);
+        if (!physical_device) {
+            const auto gpus = vk_instance.enumeratePhysicalDevices();
+            if (gpus.empty())
+                return false;
+            physical_device = gpus.front();
+        }
+
+        // One queue for graphics, compute and, when RetroArch has a surface,
+        // presenting: the frontend and the core share it
+        const auto families = physical_device.getQueueFamilyProperties();
+        uint32_t family = UINT32_MAX;
+        for (uint32_t i = 0; i < families.size(); i++) {
+            const auto flags = families[i].queueFlags;
+            if (!(flags & vk::QueueFlagBits::eGraphics) || !(flags & vk::QueueFlagBits::eCompute))
+                continue;
+            if (surface && !physical_device.getSurfaceSupportKHR(i, vk::SurfaceKHR(surface)))
+                continue;
+            family = i;
+            break;
+        }
+        if (family == UINT32_MAX)
+            return false;
+
+        const vk::PhysicalDeviceFeatures available = physical_device.getFeatures();
+        // As upstream (VKState::create): what the Vita's GPU uses, where there
+        vk::PhysicalDeviceFeatures enabled_features{
+            .fillModeNonSolid = available.fillModeNonSolid,
+            .wideLines = available.wideLines,
+            .samplerAnisotropy = available.samplerAnisotropy,
+            .occlusionQueryPrecise = available.occlusionQueryPrecise,
+            .fragmentStoresAndAtomics = available.fragmentStoresAndAtomics,
+            .shaderStorageImageExtendedFormats = available.shaderStorageImageExtendedFormats,
+            .shaderInt16 = available.shaderInt16,
+        };
+        // and whatever RetroArch requires on top
+        if (required_features) {
+            const VkBool32 *req = reinterpret_cast<const VkBool32 *>(required_features);
+            VkBool32 *dst = reinterpret_cast<VkBool32 *>(&enabled_features);
+            for (size_t i = 0; i < sizeof(VkPhysicalDeviceFeatures) / sizeof(VkBool32); i++)
+                dst[i] |= req[i];
+        }
+
+        std::vector<const char *> extensions;
+        const auto add = [&](const char *name) {
+            if (std::none_of(extensions.begin(), extensions.end(), [&](const char *e) { return strcmp(e, name) == 0; }))
+                extensions.push_back(name);
+        };
+        for (unsigned i = 0; i < num_required_extensions; i++)
+            add(required_extensions[i]);
+        for (const char *name : required_device_extensions)
+            add(name);
+
+        bool temp = false, buffer_device_address = false;
+        const std::map<std::string_view, bool *> optional_extensions = {
+            { vk::KHRGetMemoryRequirements2ExtensionName, &temp },
+            { vk::KHRDedicatedAllocationExtensionName, &support.dedicated_allocations },
+            { vk::KHRImageFormatListExtensionName, &support.image_format_list },
+            { vk::KHRExternalMemoryExtensionName, &temp },
+            { vk::KHRDeviceGroupExtensionName, &temp },
+            { vk::EXTExternalMemoryHostExtensionName, &support.external_host },
+            { vk::KHRBufferDeviceAddressExtensionName, &buffer_device_address },
+            { vk::KHRUniformBufferStandardLayoutExtensionName, &support.standard_layout },
+            { vk::KHRShaderFloat16Int8ExtensionName, &support.fsr },
+            { vk::EXTFragmentShaderInterlockExtensionName, &support.shader_interlock },
+            { VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME, &support.rasterized_order_access },
+        };
+        for (const vk::ExtensionProperties &ext : physical_device.enumerateDeviceExtensionProperties()) {
+            auto it = optional_extensions.find(ext.extensionName.data());
+            if (it != optional_extensions.end()) {
+                *it->second = true;
+                add(it->first.data());
+            }
+        }
+
+        if (buffer_device_address) {
+            auto f = physical_device.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceBufferDeviceAddressFeatures>();
+            buffer_device_address = f.get<vk::PhysicalDeviceBufferDeviceAddressFeatures>().bufferDeviceAddress;
+        }
+        if (support.standard_layout) {
+            auto f = physical_device.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceUniformBufferStandardLayoutFeatures>();
+            support.standard_layout = f.get<vk::PhysicalDeviceUniformBufferStandardLayoutFeatures>().uniformBufferStandardLayout;
+        }
+        support.buffer_device_address = buffer_device_address && support.standard_layout;
+        if (support.external_host) {
+            auto p = physical_device.getProperties2<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceExternalMemoryHostPropertiesEXT>();
+            support.external_host = p.get<vk::PhysicalDeviceExternalMemoryHostPropertiesEXT>().minImportedHostPointerAlignment <= 4096;
+        }
+        support.fsr &= static_cast<bool>(available.shaderInt16);
+        if (support.fsr) {
+            auto f = physical_device.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceShaderFloat16Int8Features>();
+            support.fsr = f.get<vk::PhysicalDeviceShaderFloat16Int8Features>().shaderFloat16;
+        }
+        if (support.rasterized_order_access) {
+            auto f = physical_device.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT>();
+            support.rasterized_order_access = f.get<vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT>().rasterizationOrderColorAttachmentAccess;
+            support.shader_interlock = false;
+        }
+        support.shader_interlock &= static_cast<bool>(available.fragmentStoresAndAtomics);
+        if (support.shader_interlock) {
+            auto f = physical_device.getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT>();
+            support.shader_interlock = f.get<vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT>().fragmentShaderSampleInterlock;
+        }
+
+        const float priority = 1.0f;
+        const vk::DeviceQueueCreateInfo queue_info{
+            .queueFamilyIndex = family,
+            .queueCount = 1,
+            .pQueuePriorities = &priority
+        };
+        vk::StructureChain<vk::DeviceCreateInfo,
+            vk::PhysicalDeviceBufferDeviceAddressFeatures,
+            vk::PhysicalDeviceUniformBufferStandardLayoutFeatures,
+            vk::PhysicalDeviceShaderFloat16Int8Features,
+            vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT,
+            vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT>
+            device_info{
+                vk::DeviceCreateInfo{ .pEnabledFeatures = &enabled_features },
+                vk::PhysicalDeviceBufferDeviceAddressFeatures{ .bufferDeviceAddress = VK_TRUE },
+                vk::PhysicalDeviceUniformBufferStandardLayoutFeatures{ .uniformBufferStandardLayout = VK_TRUE },
+                vk::PhysicalDeviceShaderFloat16Int8Features{ .shaderFloat16 = VK_TRUE },
+                vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT{ .fragmentShaderSampleInterlock = VK_TRUE },
+                vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT{ .rasterizationOrderColorAttachmentAccess = VK_TRUE }
+            };
+        device_info.get().setQueueCreateInfos(queue_info);
+        device_info.get().setPEnabledExtensionNames(extensions);
+        if (!support.buffer_device_address)
+            device_info.unlink<vk::PhysicalDeviceBufferDeviceAddressFeatures>();
+        if (!support.standard_layout)
+            device_info.unlink<vk::PhysicalDeviceUniformBufferStandardLayoutFeatures>();
+        if (!support.fsr)
+            device_info.unlink<vk::PhysicalDeviceShaderFloat16Int8Features>();
+        if (!support.shader_interlock)
+            device_info.unlink<vk::PhysicalDeviceFragmentShaderInterlockFeaturesEXT>();
+        if (!support.rasterized_order_access)
+            device_info.unlink<vk::PhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT>();
+
+        const vk::Device device = physical_device.createDevice(device_info.get());
+        out.gpu = physical_device;
+        out.device = device;
+        out.queue_family_index = family;
+        out.queue = device.getQueue(family, 0);
+        support.created = true;
+
+        std::string names;
+        for (const char *e : extensions)
+            names += fmt::format("{}{}", names.empty() ? "" : ", ", e);
+        LOG_INFO("Vulkan device made for RetroArch with: {}", names);
+        return true;
+    } catch (const std::exception &e) {
+        LOG_ERROR("Could not make the Vulkan device ({}); RetroArch makes its own, without memory mapping", e.what());
+        support = {};
+        return false;
+    }
+}
+
+void set_libretro_vulkan_handles(const LibretroVulkanHandles &handles) {
+    renderer::vulkan::s_libretro_vk_handles = handles;
+}
+
+const LibretroVulkanHandles &get_libretro_vulkan_handles() {
+    return renderer::vulkan::s_libretro_vk_handles;
+}
+
+void set_libretro_queue_lock(renderer::State *state, void *handle,
+    void (*lock_queue)(void *), void (*unlock_queue)(void *)) {
+    auto *vk_state = static_cast<renderer::vulkan::VKState *>(state);
+    vk_state->libretro_queue_handle = handle;
+    vk_state->libretro_lock_queue = lock_queue;
+    vk_state->libretro_unlock_queue = unlock_queue;
+    vkutil::set_single_time_queue_lock(lock_queue, unlock_queue, handle);
+}
+
+namespace renderer::vulkan {
+
+// RetroArch's queue is shared with the frontend, which must be told around
+// every submission (retro_hw_render_interface_vulkan::lock_queue)
+void VKState::locked_queue_submit(vk::Queue queue, const vk::SubmitInfo &submit_info, vk::Fence fence) {
+    if (libretro_lock_queue && libretro_queue_handle) {
+        libretro_lock_queue(libretro_queue_handle);
+        try {
+            queue.submit(submit_info, fence);
+        } catch (...) {
+            libretro_unlock_queue(libretro_queue_handle);
+            throw;
+        }
+        libretro_unlock_queue(libretro_queue_handle);
+    } else {
+        queue.submit(submit_info, fence);
+    }
+}
+
+// The instance, physical device, device and queue of the frontend in place of
+// the ones VKState::create makes for a window, and what they support
+static bool libretro_adopt_device(VKState &s, bool &support_dedicated_allocations) {
+    const auto &lr = s_libretro_vk_handles;
+    if (!lr.instance || !lr.device || !lr.gpu || !lr.queue) {
+        LOG_ERROR("VKState::create (libretro): RetroArch has not handed over a Vulkan device");
+        return false;
+    }
+    s.libretro_device_external = true;
+
+    VULKAN_HPP_DEFAULT_DISPATCHER.init(lr.get_instance_proc_addr);
+    s.instance = vk::Instance(lr.instance);
+    VULKAN_HPP_DEFAULT_DISPATCHER.init(s.instance);
+    s.physical_device = vk::PhysicalDevice(lr.gpu);
+    s.device = vk::Device(lr.device);
+    VULKAN_HPP_DEFAULT_DISPATCHER.init(s.device);
+
+    s.physical_device_properties = s.physical_device.getProperties();
+    s.physical_device_features = s.physical_device.getFeatures();
+    s.physical_device_memory = s.physical_device.getMemoryProperties();
+    s.physical_device_queue_families = s.physical_device.getQueueFamilyProperties();
+    LOG_INFO("Vulkan device (RetroArch's): {}", s.physical_device_properties.deviceName.data());
+
+    s.general_family_index = lr.queue_family_index;
+    s.transfer_family_index = lr.queue_family_index;
+    s.general_queue = vk::Queue(lr.queue);
+    s.transfer_queue = vk::Queue(lr.queue);
+
+    // Only what libretro_create_vulkan_device enabled: on a device RetroArch
+    // made itself none of these were, whatever the GPU offers
+    const auto &support = s_libretro_device_support;
+    support_dedicated_allocations = support.dedicated_allocations;
+    s.support_standard_layout = support.standard_layout;
+    s.support_fsr = support.fsr;
+    s.support_rasterized_order_access = support.rasterized_order_access;
+    s.features.support_shader_interlock = support.shader_interlock;
+    s.surface_cache.support_image_format_specifier = support.image_format_list;
+    if (!support.created)
+        LOG_WARN("Vulkan: RetroArch made the device itself, so memory mapping and the optional extensions are off");
+
+    // The depth/stencil format every render target and depth surface is made
+    // with. ScreenRenderer::setup picks it along with the swapchain's format,
+    // and the core has no swapchain: without this it stayed unset, and render
+    // targets came with VK_FORMAT_UNDEFINED depth images (the validation layer)
+    // - Turnip made something of them, which lost the device now and then.
+    const auto depth_attachment = [&](vk::Format format) {
+        return static_cast<bool>(s.physical_device.getFormatProperties(format).optimalTilingFeatures & vk::FormatFeatureFlagBits::eDepthStencilAttachment);
+    };
+    if (depth_attachment(vk::Format::eD32SfloatS8Uint))
+        s.deep_stencil_use = vk::Format::eD32SfloatS8Uint;
+    else if (depth_attachment(vk::Format::eD24UnormS8Uint))
+        s.deep_stencil_use = vk::Format::eD24UnormS8Uint;
+    else
+        s.deep_stencil_use = vk::Format::eD16Unorm;
+
+    s.supported_mapping_methods_mask = (1 << static_cast<int>(MappingMethod::Disabled));
+    s.mapping_method = MappingMethod::Disabled;
+    if (support.buffer_device_address) {
+        s.mapping_method = MappingMethod::DoubleBuffer;
+        s.supported_mapping_methods_mask |= (1 << static_cast<int>(MappingMethod::DoubleBuffer));
+        s.supported_mapping_methods_mask |= (1 << static_cast<int>(MappingMethod::PageTable));
+        if (support.external_host)
+            s.supported_mapping_methods_mask |= (1 << static_cast<int>(MappingMethod::ExernalHost));
+    }
+    return true;
+}
+#endif
+
 bool create(std::unique_ptr<renderer::State> &state, const Config &config) {
     auto &vk_state = dynamic_cast<VKState &>(*state);
 
@@ -412,14 +706,19 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             }
         }
     }
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     const std::string custom_driver_name = ignore_custom_driver ? std::string() : config.current_config.custom_driver_name;
     const bool custom_driver_requested = !custom_driver_name.empty();
 #endif
 
+#ifdef BUILD_LIBRETRO
+    bool support_dedicated_allocations = false;
+    if (!libretro_adopt_device(*this, support_dedicated_allocations))
+        return false;
+#else
     // Create Instance
     {
-#if defined(__ANDROID__) && defined(USE_ADRENO_TOOLS)
+#if defined(__ANDROID__) && defined(USE_ADRENO_TOOLS) && !defined(BUILD_LIBRETRO)
         PFN_vkGetInstanceProcAddr vk_get_instance_proc_addr = android_driver::resolve_vk_get_instance_proc_addr(custom_driver_name);
         if (!vk_get_instance_proc_addr)
             return false;
@@ -648,7 +947,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         physical_device_memory = physical_device.getMemoryProperties();
         physical_device_queue_families = physical_device.getQueueFamilyProperties();
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
         if (custom_driver_requested) {
             if (android_driver::is_custom_driver_loaded(
                     config.current_config.custom_driver_name,
@@ -665,7 +964,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         LOG_INFO("Driver version: {}", get_driver_version(physical_device_properties.vendorID, physical_device_properties.driverVersion));
     }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     if (support_custom_drivers()) {
         // First I was looking for "Turnip" in the device name, however some turnip driver do not have it in their name for whatever reason....
         // so as a ugly workaround, say it is a turnip driver if the major driver version is less than 100
@@ -754,7 +1053,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             // used for coherent framebuffer fetch. Mali drivers predating the EXT promotion expose the original ARM name instead
             { VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME, &support_rasterized_order_access },
             { VK_ARM_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME, &support_rasterized_order_access },
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
             // dependencies of VK_ANDROID_external_memory_android_hardware_buffer
             { VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, &temp_bool },
             { VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME, &temp_bool },
@@ -808,7 +1107,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         support_memory_mapping = false;
 #endif
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
         support_android_buffer_import &= SDL_GetAndroidSDKVersion() >= 26;
         support_unix_fd_import &= SDL_GetAndroidSDKVersion() >= 26;
 #endif
@@ -845,7 +1144,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             if (support_external_memory)
                 supported_mapping_methods_mask |= (1 << static_cast<int>(MappingMethod::ExernalHost));
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
             if ((support_android_buffer_import || support_unix_fd_import) && has_cached_host_memory)
                 supported_mapping_methods_mask |= (1 << static_cast<int>(MappingMethod::NativeBuffer));
 #endif
@@ -984,6 +1283,30 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
     // Get Queues
     general_queue = device.getQueue(general_family_index, 0);
     transfer_queue = device.getQueue(transfer_family_index, 0);
+#endif // BUILD_LIBRETRO
+
+#ifdef BUILD_LIBRETRO
+    // Vita3K+'s driver-specific fixes follow the driver RetroArch's device runs on:
+    // Qualcomm's own, or Turnip when RetroArch was given it as a custom driver
+    {
+        vk::DriverId driver_id{};
+        if (physical_device_properties.apiVersion >= VK_API_VERSION_1_2
+            && VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceProperties2KHR) {
+            const auto driver_chain = physical_device.getProperties2KHR<vk::PhysicalDeviceProperties2, vk::PhysicalDeviceDriverProperties>();
+            driver_id = driver_chain.get<vk::PhysicalDeviceDriverProperties>().driverID;
+        }
+        is_mesa_turnip = driver_id == vk::DriverId::eMesaTurnip;
+        is_adreno_turnip = is_mesa_turnip;
+        is_adreno_stock = driver_id == vk::DriverId::eQualcommProprietary;
+        // Adreno 650 (SD865) draws that switch pipeline overlap the previous pipeline's draws and draw corrupt checkered black blocks
+        wait_on_pipeline_switch = is_mesa_turnip && (physical_device_properties.deviceID >> 24) == 6;
+        LOG_INFO("Vulkan driver: is_mesa_turnip={} is_adreno_stock={} wait_on_pipeline_switch={}", is_mesa_turnip, is_adreno_stock, wait_on_pipeline_switch);
+    }
+    if (support_rasterized_order_access && config.disable_raster_order) {
+        LOG_INFO("Rasterization order attachment access disabled by the core option");
+        support_rasterized_order_access = false;
+    }
+#endif
 
     // Create Command Pools
     {
@@ -1010,15 +1333,35 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
             .vkGetInstanceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr,
             .vkGetDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr
         };
+#ifdef BUILD_LIBRETRO
+        // RetroArch's device is Vulkan 1.1 and was not created with the KHR
+        // extensions VMA looks its *2KHR functions up by, so those names come
+        // back null and the first buffer called through one; hand VMA the 1.1
+        // core functions under them instead
+        {
+            const auto &d = VULKAN_HPP_DEFAULT_DISPATCHER;
+            vulkan_functions.vkGetBufferMemoryRequirements2KHR = d.vkGetBufferMemoryRequirements2;
+            vulkan_functions.vkGetImageMemoryRequirements2KHR = d.vkGetImageMemoryRequirements2;
+            vulkan_functions.vkBindBufferMemory2KHR = d.vkBindBufferMemory2;
+            vulkan_functions.vkBindImageMemory2KHR = d.vkBindImageMemory2;
+            vulkan_functions.vkGetPhysicalDeviceMemoryProperties2KHR = d.vkGetPhysicalDeviceMemoryProperties2;
+        }
+#endif
 
         vma::AllocatorCreateInfo allocator_info = {
             // everything vma-related is done on one thread, no need for thread safety
+#ifndef BUILD_LIBRETRO
             .flags = vma::AllocatorCreateFlagBits::eExternallySynchronized,
+#endif
             .physicalDevice = physical_device,
             .device = device,
             .pVulkanFunctions = &vulkan_functions,
             .instance = instance,
+#ifdef BUILD_LIBRETRO
+            .vulkanApiVersion = VK_API_VERSION_1_1,
+#else
             .vulkanApiVersion = VK_API_VERSION_1_0,
+#endif
         };
 
         if (support_dedicated_allocations)
@@ -1088,6 +1431,8 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         frame.destroy_queue.init(device);
     }
 
+#ifndef BUILD_LIBRETRO
+    // the core shows frames through RetroArch, without a swapchain of its own
     if (!screen_renderer.setup()) {
 #ifdef __ANDROID__
         if (custom_driver_requested) {
@@ -1097,6 +1442,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
 #endif
         return false;
     }
+#endif
 
     init_overlay_font_dirs();
 
@@ -1104,7 +1450,9 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
         LOG_WARN("Failed to initialize Vulkan overlay renderer, overlays will be disabled");
     }
 
+#ifndef BUILD_LIBRETRO
     support_fsr &= screen_renderer.swapchain_supports_fsr;
+#endif
 
     return true;
 }
@@ -1156,7 +1504,7 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
         request_mapping = MappingMethod::ExernalHost;
     else if (config_mapping == "page-table")
         request_mapping = MappingMethod::PageTable;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     else if (config_mapping == "native-buffer")
         request_mapping = MappingMethod::NativeBuffer;
 #endif
@@ -1176,7 +1524,7 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
 
     features.force_full_precision = cfg.force_full_precision;
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     if (mapping_method == MappingMethod::NativeBuffer) {
         // dynamically load the symbols
         void *libandroid = dlopen("libandroid.so", RTLD_LAZY);
@@ -1315,6 +1663,9 @@ void VKState::cleanup() {
     for (int i = 0; i < MAX_FRAMES_RENDERING; i++)
         frames[i].destroy_queue.destroy_objects();
 
+#ifdef BUILD_LIBRETRO
+    if (!libretro_device_external)
+#endif
     screen_renderer.cleanup();
 
     overlay_renderer.destroy();
@@ -1331,7 +1682,7 @@ void VKState::cleanup() {
         if (auto *ext = std::get_if<ExternalBuffer>(&mapping.buffer_impl)) {
             device.destroyBuffer(mapping.buffer);
             device.freeMemory(ext->memory);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
             if (mapping_method == MappingMethod::NativeBuffer && ext->extra) {
                 AHardwareBuffer *hardware_buffer = reinterpret_cast<AHardwareBuffer *>(ext->extra);
                 _AHardwareBuffer_unlock(hardware_buffer, nullptr);
@@ -1373,6 +1724,10 @@ void VKState::cleanup() {
 
     vkutil::deinit();
 
+#ifdef BUILD_LIBRETRO
+    // RetroArch's device and instance, not the core's to destroy
+    if (!libretro_device_external)
+#endif
     device.destroy();
     g_last_device_destroy_ms.store(steady_now_ms(), std::memory_order_relaxed);
 
@@ -1385,6 +1740,9 @@ void VKState::cleanup() {
         debug_report = nullptr;
     }
 
+#ifdef BUILD_LIBRETRO
+    if (!libretro_device_external)
+#endif
     instance.destroy();
 
     gxp_ptr_map.clear();
@@ -1767,7 +2125,7 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
 
     switch (mapping_method) {
     case MappingMethod::NativeBuffer: {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
         static std::atomic<bool> ahb_atomics_broken{ false };
         const bool device_atomics_broken = ahb_atomics_broken.load(std::memory_order_relaxed);
         // Once a device is known to fault atomics on AHB mappings all ranges go page-table
@@ -2177,7 +2535,7 @@ void VKState::unmap_memory(MemState &mem, Ptr<void> address) {
         buffer_trapping.remove_range(address.address(), address.address() + ite->second.size);
         break;
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     case MappingMethod::NativeBuffer: {
         uint8_t *mapped_location = address.cast<uint8_t>().get(mem);
         remove_external_mapping(mem, mapped_location, ite->second.size);
@@ -2279,7 +2637,7 @@ static int get_supported_mapping_methods_mask(const vk::PhysicalDevice &gpu, con
         bool support_buffer_device_address = false;
         bool support_standard_layout = false;
         bool support_external_memory = false;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
         bool support_android_buffer_import = false;
         bool support_unix_fd_import = false;
 #endif
@@ -2291,7 +2649,7 @@ static int get_supported_mapping_methods_mask(const vk::PhysicalDevice &gpu, con
                 support_standard_layout = true;
             else if (name == vk::EXTExternalMemoryHostExtensionName)
                 support_external_memory = true;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
             else if (name == VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME)
                 support_android_buffer_import = true;
             else if (name == VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)
@@ -2312,7 +2670,7 @@ static int get_supported_mapping_methods_mask(const vk::PhysicalDevice &gpu, con
         }
         support_memory_mapping &= support_standard_layout;
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
         support_android_buffer_import &= SDL_GetAndroidSDKVersion() >= 26;
         support_unix_fd_import &= SDL_GetAndroidSDKVersion() >= 26;
 #endif
@@ -2329,7 +2687,7 @@ static int get_supported_mapping_methods_mask(const vk::PhysicalDevice &gpu, con
             if (support_external_memory)
                 mask |= (1 << static_cast<int>(MappingMethod::ExernalHost));
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
             if (support_android_buffer_import || support_unix_fd_import)
                 mask |= (1 << static_cast<int>(MappingMethod::NativeBuffer));
 #endif
@@ -2347,7 +2705,7 @@ renderer::VulkanDeviceInfo renderer::enumerate_vulkan_devices(const std::string 
 
     try {
         vk::detail::DispatchLoaderDynamic dispatch;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
         PFN_vkGetInstanceProcAddr vk_get_instance_proc_addr = android_driver::resolve_vk_get_instance_proc_addr(custom_driver_name);
         if (!vk_get_instance_proc_addr)
             return info;
@@ -2394,7 +2752,7 @@ renderer::VulkanDeviceInfo renderer::enumerate_vulkan_devices(const std::string 
             info.mapping_method_masks.push_back(get_supported_mapping_methods_mask(gpu, has_properties2, dispatch));
         }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
         if (info.custom_driver_requested && !physical_devices.empty())
             info.custom_driver_loaded = android_driver::is_custom_driver_loaded(
                 custom_driver_name,
@@ -2439,13 +2797,27 @@ void VKState::wait_gpu_idle() {
     if (!device)
         return;
     try {
+#ifdef BUILD_LIBRETRO
+        // the queue is RetroArch's too: it may not submit while the device is waited for
+        if (libretro_lock_queue && libretro_queue_handle) {
+            libretro_lock_queue(libretro_queue_handle);
+            try {
+                device.waitIdle();
+            } catch (...) {
+                libretro_unlock_queue(libretro_queue_handle);
+                throw;
+            }
+            libretro_unlock_queue(libretro_queue_handle);
+            return;
+        }
+#endif
         device.waitIdle();
     } catch (const vk::SystemError &e) {
         LOG_WARN("wait_gpu_idle: device.waitIdle() failed ({}) — device may already be lost; continuing teardown", e.what());
     }
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
 void VKState::cleanup_failed_create() {
     screen_renderer.cleanup();
 

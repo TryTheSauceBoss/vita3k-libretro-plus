@@ -44,7 +44,11 @@
 #include <tuple>
 #include <unordered_map>
 
+#ifdef BUILD_LIBRETRO
+#include <thread>
+#else
 #include <SDL3/SDL_cpuinfo.h>
+#endif
 
 #if defined(__linux__)
 #include <sys/resource.h>
@@ -318,7 +322,11 @@ void PipelineCache::init(bool support_rasterized_order_access) {
 
     support_coherent_framebuffer_fetch = support_rasterized_order_access;
 
+#ifdef BUILD_LIBRETRO
+    const int nb_logical_threads = static_cast<int>(std::thread::hardware_concurrency());
+#else
     const int nb_logical_threads = SDL_GetNumLogicalCPUCores();
+#endif
     // took this from RPCS3 (slightly modified)
     if (nb_logical_threads > 12)
         nb_worker_threads = 6;

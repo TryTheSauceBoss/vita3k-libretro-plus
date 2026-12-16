@@ -15,10 +15,18 @@
 // with this program; if not, write to the Free Software Foundation, Inc.,
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
+#include <cstdio>
+#include <cstring>
 #include <util/fs.h>
+
+#include <cctype>
 #include <util/string_utils.h>
 
 #include <SDL3/SDL_iostream.h>
+
+#include <cstdio>
+#include <cstring>
+#include <chrono>
 
 namespace fs_utils {
 
@@ -60,6 +68,26 @@ void dump_data(const fs::path &path, const void *data, const std::streamsize siz
 template <typename T>
 static bool read_data(const fs::path &path, std::vector<T> &data) {
     data.clear();
+#ifdef BUILD_LIBRETRO
+    // Plain stdio in the core: on Android SDL_IOFromFile takes a file that
+    // fopen cannot open to the app's internal storage through JNI, which a
+    // core has none of set up - a missing built-in shader in system/vita3k
+    // brought RetroArch down with SIGTRAP instead of failing (sco8487)
+    FILE *f = FOPEN(path.c_str(), "rb");
+    if (!f)
+        return false;
+    char chunk[65536];
+    size_t n;
+    std::vector<char> bytes;
+    while ((n = fread(chunk, 1, sizeof(chunk), f)) > 0)
+        bytes.insert(bytes.end(), chunk, chunk + n);
+    fclose(f);
+    if (bytes.empty() || bytes.size() % sizeof(T))
+        return false;
+    data.resize(bytes.size() / sizeof(T));
+    memcpy(data.data(), bytes.data(), bytes.size());
+    return true;
+#endif
     SDL_IOStream *file = SDL_IOFromFile(fs_utils::path_to_utf8(path).c_str(), "rb");
     if (!file) {
         return false;
@@ -116,3 +144,25 @@ bool copy_directory_contents(const fs::path &src_path, const fs::path &dst_path,
 }
 
 } // namespace fs_utils
+
+#if defined(BUILD_LIBRETRO) && !defined(_WIN32)
+FILE *(*libretro_fopen_hook)(const char *filename, const char *mode) = nullptr;
+
+// A URI: scheme:// - or scheme:/, as boost's path leaves one with its two
+// slashes merged (libretro_vfs.cpp puts them back)
+static bool libretro_is_uri(const char *filename) {
+    const char *colon = std::strstr(filename, ":/");
+    if (!colon || colon - filename < 2 || !std::isalpha(static_cast<unsigned char>(filename[0])))
+        return false;
+    for (const char *c = filename + 1; c < colon; c++)
+        if (!std::isalnum(static_cast<unsigned char>(*c)) && *c != '+' && *c != '-' && *c != '.')
+            return false;
+    return true;
+}
+
+FILE *libretro_fopen(const char *filename, const char *mode) {
+    if (libretro_fopen_hook && libretro_is_uri(filename))
+        return libretro_fopen_hook(filename, mode);
+    return fopen(filename, mode);
+}
+#endif

@@ -77,10 +77,46 @@ constexpr bool log_file_read = false;
 constexpr bool log_file_seek = false;
 constexpr bool log_file_stat = false;
 
+std::shared_ptr<ServedFile> (*open_file_hook)(const fs::path &path, int open_mode) = nullptr;
+
 namespace vfs {
+
+std::function<void(const fs::path &)> host_file_hook;
+std::function<void(const fs::path &, int)> host_open_hook;
+std::function<fs::path(const fs::path &)> host_path_hook;
+std::function<std::vector<std::string>(const fs::path &)> host_dir_hook;
+
+fs::path user_data_root;
+const std::vector<fs::path> user_data_paths{ "ux0/user", "ux0/picture", "vd0/registry/system.dreg" };
+
+fs::path user_data_redirect(const fs::path &vita_fs_path, const fs::path &host) {
+    if (user_data_root.empty())
+        return host;
+    const fs::path relative = host.lexically_normal().lexically_relative(vita_fs_path.lexically_normal());
+    if (relative.empty() || *relative.begin() == "..")
+        return host;
+    for (const fs::path &prefix : user_data_paths) {
+        auto r = relative.begin(), p = prefix.begin();
+        while (p != prefix.end() && r != relative.end() && *p == *r)
+            ++p, ++r;
+        if (p == prefix.end())
+            return (user_data_root / relative).lexically_normal();
+    }
+    return host;
+}
+
+fs::path user_data_path(const fs::path &vita_fs_path, const fs::path &relative) {
+    return user_data_redirect(vita_fs_path, vita_fs_path / relative);
+}
+
+fs::path user_data_dir(const fs::path &vita_fs_path, const std::string &user_id, const std::string &kind) {
+    return user_data_path(vita_fs_path, fs::path("ux0") / "user" / user_id / kind);
+}
 
 bool read_file(const VitaIoDevice device, FileBuffer &buf, const fs::path &vita_fs_path, const fs::path &vfs_file_path) {
     const auto host_file_path = device::construct_emulated_path(device, vfs_file_path, vita_fs_path).generic_path();
+    if (host_file_hook)
+        host_file_hook(host_file_path);
     return fs_utils::read_data(host_file_path, buf);
 }
 
@@ -197,7 +233,7 @@ void init_device_paths(IOState &io) {
 }
 
 bool init_savedata_app_path(IOState &io, const fs::path &vita_fs_path) {
-    const fs::path user_id_path{ vita_fs_path / "ux0" / "user" / io.user_id };
+    const fs::path user_id_path{ vfs::user_data_path(vita_fs_path, fs::path("ux0") / "user" / io.user_id) };
     const fs::path savedata_path{ user_id_path / "savedata" };
     const fs::path savedata_game_path{ savedata_path / io.savedata };
 
@@ -499,6 +535,9 @@ SceUID open_file(IOState &io, const char *path, const int flags, const fs::path 
         if (fs_ec)
             LOG_WARN("Cannot truncate file {} (target path: {}): {}", system_path, path, fs_ec.message());
     }
+
+    if (vfs::host_open_hook)
+        vfs::host_open_hook(system_path, flags);
 
     FileStats f{ path, normalized_path, system_path, flags };
     if (!f.get_file_pointer()) {
@@ -1110,7 +1149,9 @@ SceUID open_dir(IOState &io, const char *path, const fs::path &vita_fs_path, con
     }
 
     const auto normalized = device::construct_normalized_path(device, translated_path);
-    const DirStats d{ path, normalized, dir_path, opened };
+    DirStats d{ path, normalized, dir_path, opened };
+    if (vfs::host_dir_hook)
+        d.extra_names = vfs::host_dir_hook(dir_path);
     const auto fd = io.next_fd++;
     {
         const std::lock_guard<std::mutex> lock(io.file_mutex);
@@ -1141,8 +1182,27 @@ SceUID read_dir(IOState &io, const SceUID fd, SceIoDirent *dent, const fs::path 
             return IO_ERROR(SCE_ERROR_ERRNO_EBADFD);
 
         const auto d = dir->get_dir_ptr();
-        if (!d)
-            return 0;
+        if (!d) {
+            // The directory's own entries are done: then the names laid over it
+            // (vfs::host_dir_hook), whose stat goes through vfs::host_path_hook.
+            // dir is a copy, so the position is kept in the entry itself
+            std::string name;
+            {
+                const std::lock_guard<std::mutex> lock(io.file_mutex);
+                const auto found = io.dir_entries.find(fd);
+                if (found == io.dir_entries.end())
+                    return 0;
+                auto &stats = found->second;
+                if (stats.next_extra >= stats.extra_names.size())
+                    return 0;
+                name = stats.extra_names[stats.next_extra++];
+            }
+            strncpy(dent->d_name, name.c_str(), sizeof(dent->d_name));
+            const auto file_path = std::string(dir->get_vita_loc()) + '/' + name;
+            if (stat_file(io, file_path.c_str(), &dent->d_stat, vita_fs_path, export_name) < 0)
+                return IO_ERROR(SCE_ERROR_ERRNO_EMFILE);
+            return 1;
+        }
 
         const auto d_name_utf8 = get_file_in_dir(d);
         strncpy(dent->d_name, d_name_utf8.c_str(), sizeof(dent->d_name) - 1);

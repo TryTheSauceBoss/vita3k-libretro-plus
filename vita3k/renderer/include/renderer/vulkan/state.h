@@ -156,13 +156,26 @@ struct VKState : public renderer::State {
     bool surface_sync_clamp_rt = true;
     LinuxSurfaceType linux_surface_type = LinuxSurfaceType::Unknown;
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     bool support_android_buffer_import = false;
     bool support_unix_fd_import = false;
     // set before create(): this session runs on the system driver whatever custom driver is selected
     bool ignore_custom_driver = false;
     // set by create() when the selected custom driver could not make the swapchain (its objects are already freed)
     bool custom_driver_cannot_present = false;
+#endif
+
+#ifdef BUILD_LIBRETRO
+    // When true, instance and device are owned by the libretro frontend — do NOT destroy them
+    bool libretro_device_external = false;
+
+    // Queue locking for libretro — frontend owns the queue, all submissions must be locked
+    void *libretro_queue_handle = nullptr;
+    void (*libretro_lock_queue)(void *handle) = nullptr;
+    void (*libretro_unlock_queue)(void *handle) = nullptr;
+
+    // Locked queue submit helper — wraps lock/submit/unlock for libretro
+    void locked_queue_submit(vk::Queue queue, const vk::SubmitInfo &submit_info, vk::Fence fence = nullptr);
 #endif
 
     VKState(int gpu_idx);
@@ -195,7 +208,7 @@ struct VKState : public renderer::State {
     std::tuple<vk::Buffer, uint32_t> get_matching_mapping(const Ptr<void> address);
     // return the GPU buffer device address matching this one
     uint64_t get_matching_device_address(const Address address);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     bool support_custom_drivers() override;
     void set_turbo_mode(bool set) override;
     void cleanup_failed_create();

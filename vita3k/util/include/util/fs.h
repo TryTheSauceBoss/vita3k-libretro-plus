@@ -28,14 +28,27 @@
 #endif
 
 namespace fs = boost::filesystem;
+// The error code fs:: takes; the libretro core's code names it this way so that
+// it reads the same whichever filesystem library Vita3K uses
+using fs_error_code = boost::system::error_code;
 
 #ifdef _WIN32
 #define FOPEN(filename, params) _wfopen(filename, L##params)
+#elif defined(BUILD_LIBRETRO)
+// The libretro core opens a URI (saf://...) through the frontend's VFS
+// (libretro_vfs.cpp sets the hook); every other path with fopen.
+FILE *libretro_fopen(const char *filename, const char *mode);
+#define FOPEN(filename, params) libretro_fopen(filename, params)
 #else
 #define FOPEN(filename, params) fopen(filename, params)
 #endif
 
 namespace fs_utils {
+
+// fs::last_write_time's result as a time_t: with Boost.Filesystem it is one already
+inline std::time_t to_time_t(std::time_t time) {
+    return time;
+}
 
 /**
  * \brief  Construct a file name (optionally with an extension) to be placed in a Vita3K directory.

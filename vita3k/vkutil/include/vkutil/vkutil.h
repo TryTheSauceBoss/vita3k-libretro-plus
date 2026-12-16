@@ -17,7 +17,11 @@
 
 #pragma once
 
-#ifdef __ANDROID__
+#include <util/warning.h>
+
+// The libretro core draws into RetroArch's device and has no Android surface or
+// hardware buffers of its own; libretro.h's Vulkan header comes first, without them
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
 #define VK_USE_PLATFORM_ANDROID_KHR
 #elif defined(__APPLE__)
 #define VK_ENABLE_BETA_EXTENSIONS
@@ -183,6 +187,11 @@ static constexpr vma::AllocationCreateInfo vma_host_visible = {
 
 vk::CommandBuffer create_single_time_command(vk::Device device, vk::CommandPool cmd_pool);
 void end_single_time_command(vk::Device device, vk::Queue queue, vk::CommandPool cmd_pool, vk::CommandBuffer cmd_buffer);
+#ifdef BUILD_LIBRETRO
+// RetroArch's lock on the queue it shares with the core, held around each submit of
+// end_single_time_command; set by the renderer when it adopts RetroArch's device
+void set_single_time_queue_lock(void (*lock)(void *), void (*unlock)(void *), void *handle);
+#endif
 
 vk::ShaderModule load_shader(vk::Device device, const fs::path &shader_path);
 vk::ShaderModule load_shader(vk::Device device, const void *data, const uint32_t size);

@@ -63,6 +63,10 @@
 #include <util/log.h>
 #include <util/string_utils.h>
 
+#ifdef BUILD_LIBRETRO
+#include <libretro/libretro_input_state.h>
+#endif
+
 #if USE_DISCORD
 #include <app/discord.h>
 #endif
@@ -72,7 +76,7 @@
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_gamepad.h>
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
 #include <SDL3/SDL_system.h>
 #endif
 
@@ -85,17 +89,34 @@
 
 namespace app {
 
+#ifndef BUILD_LIBRETRO
 static float sdl_axis_to_float(int16_t axis, float mult) {
     const float unsigned_axis = static_cast<float>(axis - INT16_MIN);
     const float f = unsigned_axis / static_cast<float>(UINT16_MAX);
     return std::clamp(((f * 2.0f) - 1.0f) * mult, -1.0f, 1.0f);
 }
+#endif
 
 static overlay::button_states poll_overlay_input(EmuEnvState &emuenv) {
     overlay::button_states states{};
     uint32_t buttons = 0;
     float axes[4] = {};
 
+#ifdef BUILD_LIBRETRO
+    // RetroArch's pads, as ctrl_get reads them for the game: there is no SDL
+    // gamepad or keyboard in the core
+    {
+        auto &inp = libretro_input_state();
+        std::lock_guard<std::mutex> lock(inp.mutex);
+        for (uint32_t p = 0; p < LIBRETRO_MAX_PORTS; p++)
+            buttons |= inp.ports[p].buttons;
+        const auto byte_to_float = [](uint8_t v) { return std::clamp((static_cast<float>(v) - 128.0f) / 127.0f, -1.0f, 1.0f); };
+        axes[0] = byte_to_float(inp.ports[0].lx);
+        axes[1] = byte_to_float(inp.ports[0].ly);
+        axes[2] = byte_to_float(inp.ports[0].rx);
+        axes[3] = byte_to_float(inp.ports[0].ry);
+    }
+#else
     std::lock_guard<std::mutex> lock(emuenv.ctrl.mutex);
 
     auto &kb = emuenv.ctrl.keyboard_state;
@@ -128,6 +149,7 @@ static overlay::button_states poll_overlay_input(EmuEnvState &emuenv) {
             axes[3] += sdl_axis_to_float(SDL_GetGamepadAxis(gp, static_cast<SDL_GamepadAxis>(axis_binds[3])), mult);
         }
     }
+#endif
 
     auto set = [&](uint32_t mask, overlay::pad_button btn) {
         if (buttons & mask)
@@ -257,7 +279,18 @@ void set_current_config(EmuEnvState &emuenv, const std::string &app_path) {
 
 // Initializes paths to their respective defaults, to be changed later by settings or CLI
 void init_paths(Root &root_paths) {
-#ifdef __ANDROID__
+#ifdef BUILD_LIBRETRO
+    // The libretro core has set every path from RetroArch's directories
+    // already (libretro_vita3k.cpp); only make sure they exist.
+    fs::create_directories(root_paths.get_config_path());
+    fs::create_directories(root_paths.get_cache_path());
+    fs::create_directories(root_paths.get_log_path() / "shaderlog");
+    fs::create_directories(root_paths.get_log_path() / "texturelog");
+    fs::create_directories(root_paths.get_patch_path());
+    fs::create_directories(root_paths.get_cheat_path());
+    return;
+#endif
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     fs::path internal_storage_path = fs::path(SDL_GetAndroidExternalStoragePath()) / "";
     fs::path vita_storage_path = internal_storage_path / "vita/";
 
@@ -643,6 +676,11 @@ static std::string crash_context_provider() {
 bool late_init(EmuEnvState &state) {
     // note: mem is not initialized yet but that's not an issue
     // the renderer is not using it yet, just storing it for later uses
+#ifdef BUILD_LIBRETRO
+    // The core makes the renderer once RetroArch's context is up, which can
+    // come after this
+    if (state.renderer)
+#endif
     state.renderer->late_init(state.cfg, state.app_path, state.mem);
     // for the stop-the-world bracket around page-table memory transitions
     state.renderer->kernel = &state.kernel;
@@ -650,7 +688,20 @@ bool late_init(EmuEnvState &state) {
     set_fault_guest_registers_provider(&fault_guest_registers);
     logging::set_crash_context_provider(&crash_context_provider);
 
-    const bool need_page_table = state.renderer->mapping_method == MappingMethod::PageTable || state.renderer->mapping_method == MappingMethod::NativeBuffer;
+#ifdef BUILD_LIBRETRO
+    // Without a renderer yet (see above), from what memory mapping is asked
+    // for: Page Table maps the GPU's buffers into the guest's memory through
+    // the page table, and without one the CPU kept writing to memory the GPU
+    // never saw - the lost device Page Table ran into at times. Should the
+    // renderer then fall back to another method, the page table only points
+    // at the guest's memory, as without it.
+    const std::string &requested_mapping = state.cfg.current_config.memory_mapping;
+    const bool need_page_table = state.renderer
+        ? (state.renderer->mapping_method == MappingMethod::PageTable || state.renderer->mapping_method == MappingMethod::NativeBuffer)
+        : (requested_mapping == "page-table" || requested_mapping == "native-buffer");
+#else
+    const bool need_page_table = state.renderer && (state.renderer->mapping_method == MappingMethod::PageTable || state.renderer->mapping_method == MappingMethod::NativeBuffer);
+#endif
     if (!init(state.mem, need_page_table)) {
         LOG_ERROR("Failed to initialize memory for emulator state!");
         return false;
@@ -681,7 +732,7 @@ void apply_renderer_config(EmuEnvState &emuenv) {
     r.stretch_hd_pixel_perfect(cc.fullscreen_hd_res_pixel_perfect);
     r.set_async_compilation(cc.async_pipeline_compilation);
     r.get_texture_cache()->set_replacement_state(cc.import_textures, cc.export_textures, cc.export_as_png);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     if (r.support_custom_drivers())
         r.set_turbo_mode(emuenv.cfg.turbo_mode);
 #endif
@@ -771,7 +822,7 @@ void apply_runtime_settings(EmuEnvState &emuenv) {
     r.stretch_hd_pixel_perfect(cc.fullscreen_hd_res_pixel_perfect);
     r.set_async_compilation(cc.async_pipeline_compilation);
     r.get_texture_cache()->set_replacement_state(cc.import_textures, cc.export_textures, cc.export_as_png);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     if (r.support_custom_drivers())
         r.set_turbo_mode(emuenv.cfg.turbo_mode);
 #endif

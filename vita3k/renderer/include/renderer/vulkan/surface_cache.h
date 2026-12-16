@@ -486,7 +486,8 @@ public:
         vk::Image image;
         bool plain_rgba8;
     };
-    vk::ImageView sourcing_color_surface_for_presentation(Ptr<const void> address, uint32_t pitch, Viewport &viewport, PresentSurfaceInfo *present_info = nullptr);
+    // If out_image is non-null, it receives the underlying VkImage (for direct blit paths, the libretro core's)
+    vk::ImageView sourcing_color_surface_for_presentation(Ptr<const void> address, uint32_t pitch, Viewport &viewport, PresentSurfaceInfo *present_info = nullptr, vk::Image *out_image = nullptr, vk::Format *out_format = nullptr);
 
     // Dump an rgba8 frame with the given properties to the returned vector
     // if this function fails, the vector will be empty

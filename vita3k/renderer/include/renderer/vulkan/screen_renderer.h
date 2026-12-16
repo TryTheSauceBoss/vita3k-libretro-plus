@@ -30,7 +30,7 @@ namespace renderer::vulkan {
 
 struct VKState;
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
 bool has_android_surface();
 #endif
 

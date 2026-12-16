@@ -108,6 +108,7 @@ struct KernelState {
     KernelState();
 
     std::mutex mutex;
+    std::condition_variable threads_changed_cond;
     CodecEngineBlocks codec_blocks;
 
     bool accurate_thread_scheduling = true;
@@ -193,6 +194,11 @@ struct KernelState {
     ThreadStatePtr get_thread(SceUID thread_id);
     Ptr<Ptr<void>> get_thread_tls_addr(MemState &mem, SceUID thread_id, int key);
 
+#ifdef BUILD_LIBRETRO
+    // Unloading the core: every guest thread told to go, and a bounded wait for them
+    void exit_delete_all_threads();
+    bool wait_for_all_threads_exit(uint32_t timeout_ms = 5000);
+#endif
     bool is_threads_paused() { return !paused_threads_status.empty(); }
     void pause_threads();
     void resume_threads();

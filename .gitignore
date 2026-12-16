@@ -84,3 +84,12 @@ fastlane/readme.md
 
 # Copilot local config
 .github/copilot-instructions.md
+# the Windows cross build's tools (.ci/build-windows-cross.sh in CI)
+.cross-tools/
+
+# Translations
+/template/
+/android/app/src/main/res/values-*/strings.xml
+
+# Python caches, from running tools/autotests with pytest directly
+__pycache__/

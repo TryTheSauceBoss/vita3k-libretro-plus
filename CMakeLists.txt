@@ -46,12 +46,21 @@ if(ANDROID)
 	endif()
 else()
 	if((ARCHITECTURE STREQUAL "x86_64") OR APPLE)
-		option(USE_DISCORD_RICH_PRESENCE "Build Vita3K with Discord Rich Presence" ON)
+		# Off: a core with it needs discord_game_sdk.dll beside it, and
+		# RetroArch then fails to open it ("The specified module could not
+		# be found", nanitaro #6); the buildbot's script had it off already
+		option(USE_DISCORD_RICH_PRESENCE "Build Vita3K with Discord Rich Presence" OFF)
 	endif()
 	option(BUILD_APPIMAGE "Build an AppImage." OFF)
 endif()
 
 option(FORCE_BUILD_OPENSSL_MAC OFF)
+# This repository builds the libretro core only: the standalone app's sources
+# are not in it (.upstream-excluded)
+option(BUILD_LIBRETRO "Build the libretro core" ON)
+if(NOT BUILD_LIBRETRO)
+	message(FATAL_ERROR "This repository builds the Vita3K libretro core only; the standalone Vita3K is at github.com/Vita3K/Vita3K")
+endif()
 
 if("${CMAKE_CXX_COMPILER_LAUNCHER}" STREQUAL "")
 	find_program(CCACHE_PROGRAM ccache)

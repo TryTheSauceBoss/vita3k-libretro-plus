@@ -1177,6 +1177,7 @@ void unprotect_external_mappings(MemState &mem) {
 
 void deinit_mem(MemState &state) {
     const std::lock_guard<std::mutex> gen_lock(state.generation_mutex);
+    unregister_access_violation_handler();
 
     {
         const std::lock_guard<std::mutex> prot_lock(state.protect_mutex);
@@ -1324,11 +1325,25 @@ static LONG WINAPI exception_handler(PEXCEPTION_POINTERS pExp) noexcept {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+static PVOID exception_handler_handle = nullptr;
+
 static void register_access_violation_handler(const AccessViolationHandler &handler) {
     access_violation_handler = handler;
-    if (!AddVectoredExceptionHandler(1, exception_handler)) {
+    if (exception_handler_handle)
+        return;
+    exception_handler_handle = AddVectoredExceptionHandler(1, exception_handler);
+    if (!exception_handler_handle) {
         LOG_CRITICAL("Failed to register an exception handler");
     }
+}
+
+// The core's process outlives the game (libretro): the handler goes with
+// the memory it handles
+void unregister_access_violation_handler() {
+    if (exception_handler_handle)
+        RemoveVectoredExceptionHandler(exception_handler_handle);
+    exception_handler_handle = nullptr;
+    access_violation_handler = nullptr;
 }
 
 #else
@@ -1445,6 +1460,26 @@ static void report_nested_fault(int sig, siginfo_t *info, ucontext_t *context) {
     (void)written;
 }
 
+// The handlers there were before ours: put back when the memory goes (the
+// libretro frontend's process outlives the game), and handed any fault ours
+// doesn't handle, so that the frontend's or the system's crash report
+// (Android's tombstone) is still written
+static constexpr int HANDLED_SIGNALS[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGTRAP };
+static struct sigaction previous_handlers[std::size(HANDLED_SIGNALS)];
+static bool handler_installed = false;
+
+static void restore_previous_handlers() {
+    for (size_t i = 0; i < std::size(HANDLED_SIGNALS); i++)
+        sigaction(HANDLED_SIGNALS[i], &previous_handlers[i], nullptr);
+}
+
+static void pass_to_previous(int sig) {
+    // every signal goes back, so a fault inside the previous handler does not reach ours
+    restore_previous_handlers();
+    // ours is no longer installed: a later register installs it again
+    handler_installed = false;
+}
+
 static void signal_handler(int sig, siginfo_t *info, void *uct) noexcept {
     auto context = static_cast<ucontext_t *>(uct);
 
@@ -1454,7 +1489,11 @@ static void signal_handler(int sig, siginfo_t *info, void *uct) noexcept {
     static thread_local int handler_depth = 0;
     if (handler_depth >= 1) {
         report_nested_fault(sig, info, context);
+#ifdef BUILD_LIBRETRO
+        pass_to_previous(sig);
+#else
         signal(sig, SIG_DFL);
+#endif
         return;
     }
     handler_depth++;
@@ -1564,7 +1603,7 @@ static void signal_handler(int sig, siginfo_t *info, void *uct) noexcept {
         return fmt::format("0x{:X} = {}+0x{:X}", addr, info.dli_fname, off);
     };
 
-    LOG_CRITICAL("[CRASH] fatal signal {} (si_code {}) at address 0x{:X} - pc {} - lr {} - flushing log and aborting",
+    LOG_CRITICAL("[CRASH] fatal signal {} (si_code {}) at address 0x{:X} - pc {} - lr {} - flushing the log",
         sig, info->si_code, reinterpret_cast<uintptr_t>(info->si_addr), describe(crash_pc), describe(crash_lr));
 #ifndef _WIN32
     {
@@ -1585,8 +1624,14 @@ static void signal_handler(int sig, siginfo_t *info, void *uct) noexcept {
     }
 #endif
     logging::flush();
+#ifdef BUILD_LIBRETRO
+    // the faulting instruction runs again, now under the previous handler (the frontend's
+    // or the system's crash report): a core never ends the frontend's process itself
+    pass_to_previous(sig);
+#else
     signal(sig, SIG_DFL);
     raise(sig);
+#endif
     return;
 }
 
@@ -1595,28 +1640,20 @@ static void register_access_violation_handler(const AccessViolationHandler &hand
     Dl_info self{};
     if (dladdr(reinterpret_cast<void *>(&signal_handler), &self) != 0)
         g_self_base = reinterpret_cast<uintptr_t>(self.dli_fbase);
+    if (handler_installed)
+        return;
     struct sigaction sa;
     sa.sa_flags = SA_SIGINFO;
     sigemptyset(&sa.sa_mask);
     sa.sa_sigaction = signal_handler;
-    if (sigaction(SIGSEGV, &sa, NULL) == -1) {
-        LOG_CRITICAL("Failed to register an exception handler");
-    }
-    // SIGBUS: on macOS a PROT_NONE access raises it instead of SIGSEGV.
+    // SIGBUS: on macOS a PROT_NONE access raises it instead of SIGSEGV,
     // on Android an ARM64 atomic against non-cacheable memory raises it.
-    // Handle it on both so it is logged and not silent.
-    if (sigaction(SIGBUS, &sa, NULL) == -1) {
-        LOG_CRITICAL("Failed to register an exception handler to SIGBUS");
+    // SIGABRT, SIGILL and SIGTRAP are logged before they go on to the previous handler.
+    for (size_t i = 0; i < std::size(HANDLED_SIGNALS); i++) {
+        if (sigaction(HANDLED_SIGNALS[i], &sa, &previous_handlers[i]) == -1)
+            LOG_CRITICAL("Failed to register an exception handler to signal {}", HANDLED_SIGNALS[i]);
     }
-    if (sigaction(SIGABRT, &sa, NULL) == -1) {
-        LOG_CRITICAL("Failed to register an exception handler to SIGABRT");
-    }
-    if (sigaction(SIGILL, &sa, NULL) == -1) {
-        LOG_CRITICAL("Failed to register an exception handler to SIGILL");
-    }
-    if (sigaction(SIGTRAP, &sa, NULL) == -1) {
-        LOG_CRITICAL("Failed to register an exception handler to SIGTRAP");
-    }
+    handler_installed = true;
 }
 
 bool test_arm64_atomics_on(void *ptr) {
@@ -1643,6 +1680,13 @@ bool test_arm64_atomics_on(void *ptr) {
     (void)ptr;
     return true;
 #endif
+}
+
+void unregister_access_violation_handler() {
+    if (handler_installed)
+        restore_previous_handlers();
+    handler_installed = false;
+    access_violation_handler = nullptr;
 }
 
 #endif

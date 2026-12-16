@@ -21,6 +21,7 @@
 #include "util/log.h"
 
 #include <atomic>
+#include <limits>
 
 namespace vkutil {
 
@@ -41,13 +42,46 @@ vk::CommandBuffer create_single_time_command(vk::Device device, vk::CommandPool 
     return buffer;
 }
 
+#ifdef BUILD_LIBRETRO
+static void (*s_queue_lock)(void *) = nullptr;
+static void (*s_queue_unlock)(void *) = nullptr;
+static void *s_queue_handle = nullptr;
+
+void set_single_time_queue_lock(void (*lock)(void *), void (*unlock)(void *), void *handle) {
+    s_queue_lock = lock;
+    s_queue_unlock = unlock;
+    s_queue_handle = handle;
+}
+#endif
+
 void end_single_time_command(vk::Device device, vk::Queue queue, vk::CommandPool cmd_pool, vk::CommandBuffer cmd_buffer) {
     cmd_buffer.end();
 
     vk::SubmitInfo submit_info{};
     submit_info.setCommandBuffers(cmd_buffer);
-    queue.submit(submit_info);
-    queue.waitIdle();
+    // This one's fence waited for, not the whole queue: in the libretro core
+    // the queue is RetroArch's, and its frames are on it too
+    const vk::Fence fence = device.createFence({});
+#ifdef BUILD_LIBRETRO
+    const bool locked = s_queue_lock && s_queue_unlock && s_queue_handle;
+    if (locked)
+        s_queue_lock(s_queue_handle);
+    try {
+        queue.submit(submit_info, fence);
+    } catch (...) {
+        if (locked)
+            s_queue_unlock(s_queue_handle);
+        throw;
+    }
+    if (locked)
+        s_queue_unlock(s_queue_handle);
+#else
+    queue.submit(submit_info, fence);
+#endif
+    const auto result = device.waitForFences(fence, VK_TRUE, std::numeric_limits<uint64_t>::max());
+    device.destroyFence(fence);
+    if (result != vk::Result::eSuccess)
+        LOG_ERROR("Could not wait for a single-time command: {}", vk::to_string(result));
 
     device.freeCommandBuffers(cmd_pool, cmd_buffer);
 }

@@ -1,0 +1,188 @@
+# DESCRIPTION: GitLab CI/CD for libRetro (NOT FOR GitLab-proper)
+
+# Linux x64, Linux aarch64, Windows x64, Android arm64-v8a and x86_64.
+#
+# Vita3K is C++23 and needs a recent Clang; the buildbot's Linux images (Ubuntu
+# 16.04, gcc 9) cannot build it, so the Linux jobs run in Ubuntu 24.04 (glibc
+# 2.39, which most systems have) with clang 20 from apt.llvm.org and
+# the packages below, as cemu-libretro's do. Windows needs a newer MSVC than
+# the buildbot's 2019 16.8, so it is cross-built on Linux with clang-cl
+# (.ci/build-windows-cross.sh).
+
+##############################################################################
+################################# BOILERPLATE ################################
+##############################################################################
+
+variables:
+  GIT_SUBMODULE_STRATEGY: recursive
+
+.core-defs:
+  variables:
+    CORENAME: vita3k
+    # The core goes to <build>/lib (vita3k/libretro/CMakeLists.txt)
+    EXTRA_PATH: lib
+
+include:
+  # Linux
+  - project: 'libretro-infrastructure/ci-templates'
+    file: '/linux-cmake.yml'
+
+  # Windows
+  - project: 'libretro-infrastructure/ci-templates'
+    file: '/windows-cmake-mingw.yml'
+
+  # Android
+  - project: 'libretro-infrastructure/ci-templates'
+    file: '/android-cmake.yml'
+
+stages:
+  - build-prepare
+  - build-shared
+
+# A runner having a bad minute should not redden the pipeline; anything really
+# broken still fails three times over.
+default:
+  retry: 2
+
+##############################################################################
+#################################### STAGES ##################################
+##############################################################################
+
+# Defining before_script replaces the template's instead of adding to it, so
+# its NUMPROC is set again here.
+.core-defs-linux:
+  extends: .core-defs
+  image: ubuntu:24.04
+  # Boost is built from its submodule (VITA3K_FORCE_CUSTOM_BOOST), with
+  # everything else, which does not fit in the default hour.
+  timeout: 3h
+  variables:
+    # Position-independent code throughout and the core's own symbols bound
+    # inside it: everything goes into one shared object, the prebuilt ffmpeg's
+    # assembly and the static libstdc++ included. Boost is built here with
+    # -fPIC, as Ubuntu's static one is not position-independent.
+    CORE_ARGS: >-
+      -G Ninja
+      -DCMAKE_C_COMPILER=clang-20
+      -DCMAKE_CXX_COMPILER=clang++-20
+      -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+      -DVITA3K_FORCE_CUSTOM_BOOST=ON
+      -DUSE_DISCORD_RICH_PRESENCE=OFF
+      -DBUILD_LIBRETRO=ON
+  before_script:
+    - export NUMPROC=$(($(nproc)/5))
+    # lld, and the core's own symbols bound inside it; through LDFLAGS, as
+    # 24.04's CMake 3.28 has no CMAKE_LINKER_TYPE
+    - export LDFLAGS="-fuse-ld=lld -Wl,-Bsymbolic"
+    # No X11 or Wayland headers: the core opens no window and links neither.
+    # zlib for psvpfstools: without it, its CMake falls back to the libz.a
+    # committed in its zlib submodule, which is x86-64 (aarch64 failed to link).
+    - apt-get update -qq
+    - apt-get install -y --no-install-recommends
+      lld g++ ninja-build cmake git python3 pkg-config file ca-certificates
+      wget lsb-release software-properties-common gnupg
+      libssl-dev libegl-dev libdbus-1-dev zlib1g-dev
+    # Vita3K is C++23 (std::expected), which 24.04's clang 18 cannot build
+    - wget -qO llvm.sh https://apt.llvm.org/llvm.sh
+    - bash llvm.sh 20
+
+# Linux 64-bit
+libretro-build-linux-x64:
+  extends:
+    - .libretro-linux-cmake-x86_64
+    - .core-defs-linux
+
+# Linux 64-bit (ARM)
+libretro-build-linux-aarch64:
+  extends:
+    - .libretro-linux-cmake-aarch64
+    - .core-defs-linux
+
+# Windows 64-bit
+#
+# The template gives the job its stage and artifact; the image and the build
+# are the script's (clang-cl against the MSVC CRT and Windows SDK).
+libretro-build-windows-x64:
+  extends:
+    - .libretro-windows-cmake-x86_64
+    - .core-defs
+  image: ubuntu:24.04
+  timeout: 3h
+  variables:
+    # The script's tools, the MSVC CRT and Windows SDK and the CMake it uses,
+    # inside the project, so that GitLab's cache can keep them; with
+    # OpenSSL's build, which the script skips when it is there (Craig). The
+    # key follows the script, which names the versions.
+    V3K_CROSS_TOOLS: $CI_PROJECT_DIR/.cross-tools
+  cache:
+    key:
+      files:
+        - .ci/build-windows-cross.sh
+      prefix: windows-x64
+    paths:
+      - .cross-tools/msvc/
+      - .cross-tools/venv/
+      - build/windows-x86_64/external/openssl-static/
+  before_script:
+    - export NUMPROC=$(($(nproc)/5))
+    - apt-get update -qq
+    - apt-get install -y --no-install-recommends git ca-certificates
+  script:
+    - BUILD_DIR=$BUILD_DIR NUMPROC=$NUMPROC .ci/build-windows-cross.sh
+    - mv "$BUILD_DIR/$LIBNAME" "$LIBNAME"
+
+# Android
+#
+# The core alone, with CMake and the NDK, as upstream's gradle build does for
+# the app. Upstream takes Boost, OpenSSL and zlib for Android from vcpkg, and
+# cmake/vcpkg_android.cmake chains vcpkg's toolchain to the NDK's, so vcpkg is
+# set up here. NDK 29.0, the one the buildbot's Android image has: upstream
+# builds with 27.3 (android/build.gradle), which the image no longer carries.
+.core-defs-android:
+  extends: .core-defs
+  timeout: 3h
+  variables:
+    API_LEVEL: 28
+    # Make, not Ninja: the buildbot's Android image has no ninja
+    CORE_ARGS: >-
+      -DCMAKE_SYSTEM_NAME=Android
+      -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON
+      -DBUILD_LIBRETRO=ON
+  before_script:
+    - export NUMPROC=$(($(nproc)/5))
+    - export NDK_ROOT="${ANDROID_HOME}/ndk/29.0.14206865"
+    - export ANDROID_NDK_HOME="$NDK_ROOT"
+    # Into the folder the cache may already have brought back
+    - mkdir -p vcpkg
+    - git -C vcpkg init -q
+    # With its history: vcpkg reads each port version's files from the git
+    # trees its version database names, which a shallow clone does not have
+    # ("failed to unpack tree object")
+    - git -C vcpkg fetch -q https://github.com/microsoft/vcpkg.git master
+    - git -C vcpkg checkout -q -f FETCH_HEAD
+    - "$CI_PROJECT_DIR/vcpkg/bootstrap-vcpkg.sh -disableMetrics"
+    - export VCPKG_ROOT="$CI_PROJECT_DIR/vcpkg"
+    - export VCPKG_DEFAULT_BINARY_CACHE="$CI_PROJECT_DIR/vcpkg-cache"
+    - mkdir -p "$VCPKG_DEFAULT_BINARY_CACHE"
+  # The libraries come from vcpkg.json (manifest mode) and are built when CMake
+  # configures; vcpkg's binary cache keeps them between pipelines.
+  cache:
+    key: vcpkg-$VCPKG_TRIPLET-ndk29.0
+    paths:
+      - vcpkg-cache/
+
+# Android 64-bit (ARM)
+android-arm64-v8a:
+  extends:
+    - .libretro-android-cmake-arm64-v8a
+    - .core-defs-android
+  variables:
+    VCPKG_TRIPLET: arm64-android
+
+# Android 64-bit (x86)
+android-x86_64:
+  extends:
+    - .libretro-android-cmake-x86_64
+    - .core-defs-android
+  variables:
+    VCPKG_TRIPLET: x64-android

@@ -64,7 +64,7 @@ bool window_has_drawable_size(const VKState &state) {
 
 } // namespace
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
 bool has_android_surface() {
     return has_surface.load(std::memory_order_acquire);
 }
@@ -424,7 +424,7 @@ void ScreenRenderer::cleanup() {
     state.device.destroy(post_filter_render_pass);
     post_filter_render_pass = nullptr;
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     state.device.destroy(stock_adreno_pass);
     stock_adreno_pass = nullptr;
 #endif
@@ -568,7 +568,7 @@ void ScreenRenderer::render(vk::ImageView image_view, vk::ImageLayout layout, co
 
     filter->render(false, image_view, layout, viewport);
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     // stock adreno driver bug
     // if there is too much load on the GPU, it just drops any render pass with ImGui graphics in it....
     // I still don't know exactly why
@@ -641,6 +641,13 @@ void ScreenRenderer::swap_window() {
 void ScreenRenderer::set_filter(const std::string_view &filter) {
     if (this->filter && filter == this->filter->get_name())
         return;
+#ifdef BUILD_LIBRETRO
+    // No swapchain: the core hands RetroArch the frame itself and never
+    // presents through a filter, which would size its descriptors and buffers
+    // by the swapchain's zero images and fail to allocate them
+    if (swapchain_size == 0)
+        return;
+#endif
 
     this->filter.reset();
     if (filter == "FSR" && swapchain_supports_fsr)
@@ -808,7 +815,7 @@ bool ScreenRenderer::rebuild_swapchain_if_visible() {
         destroy_swapchain();
         destroyed = std::chrono::steady_clock::now();
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
         if (!create())
             return false;
 #else
