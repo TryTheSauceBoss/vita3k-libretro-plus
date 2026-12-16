@@ -143,7 +143,7 @@ jobs:
           # The core before stripping, for reading crash backtraces from users
           mkdir -p symbols && cp "$core" symbols/
           # data/, the built-in shaders and the dialog icons are compiled into the
-          # core, which unpacks them into system/vita3k itself
+          # core, which unpacks them into system/vita3k-plus itself
           # The core info, for RetroArch to load content with the core before
           # it is loaded
           mkdir -p dist/info
@@ -175,3 +175,74 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: dist/
+
+  # A draft release of each push to vita3k-plus, so a build is a download away
+  # without the Actions page: draft releases are seen only by the repository's
+  # owner and collaborators. Each push replaces the previous draft; nothing is
+  # published, and no tag is made, until someone publishes one by hand.
+  draft-release:
+    needs: build
+    # whatever platforms built: one that failed or got no runner is left out
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/vita3k-plus' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            vita3k_plus_libretro.info
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: vita3k_plus_libretro-*
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p release
+          for dir in artifacts/vita3k_plus_libretro-*; do
+            name=$(basename "$dir")
+            case "$name" in *-symbols) continue ;; esac
+            pkg="pkg/$name"
+            mkdir -p "$pkg/cores" "$pkg/info" "$pkg/system/vita3k-plus/cheats"
+            cp "$dir"/cores/* "$pkg/cores/"
+            cp "$dir"/info/* "$pkg/info/"
+            cat > "$pkg/system/vita3k-plus/PUT_FIRMWARE_HERE.txt" <<'TXT'
+          Put the PS Vita firmware here (PSP2UPDAT.PUP from PlayStation's website), named firmware.pup.
+          Optional, beside it: preinst.pup and font.pup (they download under the same name; rename them).
+          The core installs a missing one when a game is loaded.
+          Cheats (optional): cheats/<title ID>.psv
+          TXT
+            cat > "$pkg/README.txt" <<'TXT'
+          Vita3K+ libretro core - Sony - PlayStation Vita (Vita3K+)
+
+          Copy into RetroArch's folders:
+            cores/   the core. On Android: Main Menu > Load Core > Install or Restore a Core, and pick the .so
+            info/    the core info file, into RetroArch's Core Info directory (Settings > Directory > Core Info)
+            system/vita3k-plus/   into RetroArch's System/BIOS directory, with the firmware (see PUT_FIRMWARE_HERE.txt)
+
+          Games: a .pkg (with work.bin or the .rif beside it), .vpk or .zip, or a game folder's eboot.bin.
+          RetroArch's video driver must be vulkan. A custom GPU driver RetroArch loads (Turnip) is the one the core uses.
+          TXT
+            (cd "$pkg" && zip -qr "../../release/$name.zip" .)
+          done
+          ls -la release
+
+      - name: Replace the draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -n "$(ls release)" ] || { echo "nothing built"; exit 1; }
+          short=$(git rev-parse --short=9 HEAD 2>/dev/null || echo "${GITHUB_SHA::9}")
+          title="Vita3K+ core (latest build)"
+          # earlier drafts of this workflow go: one draft, the latest build
+          gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+            -q ".[] | select(.draft and .name == \"$title\") | .id" |
+            while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"; done
+          version=$(grep '^display_version' vita3k_plus_libretro.info | cut -d'"' -f2)
+          gh release create "vita3k-plus-$short" release/*.zip --draft --target "$GITHUB_SHA" \
+            --repo "$GITHUB_REPOSITORY" --title "$title" \
+            --notes "Vita3K+ $version, built from $GITHUB_SHA ($(date -u +%Y-%m-%d)). Each zip holds cores/, info/ and system/vita3k-plus/ laid out as in RetroArch; see README.txt inside. A draft: only the repository's owner and collaborators see it."

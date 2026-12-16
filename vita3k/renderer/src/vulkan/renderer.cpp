@@ -54,13 +54,17 @@
 #include <MoltenVK/mvk_vulkan.h>
 #endif
 
-#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
+// Android: the hardware buffers of Native Buffer mapping, which the libretro core
+// uses too; SDL's system calls and adrenotools are the standalone's
+#ifdef __ANDROID__
+#ifndef BUILD_LIBRETRO
 #include <SDL3/SDL_system.h>
+#endif
 #include <dlfcn.h>
 #include <sys/mman.h>
 #include <util/float_to_half.h>
 
-#ifdef USE_ADRENO_TOOLS
+#if defined(USE_ADRENO_TOOLS) && !defined(BUILD_LIBRETRO)
 #include <adrenotools/bcenabler.h>
 #include <adrenotools/driver.h>
 #include <cstdlib>
@@ -394,6 +398,9 @@ static struct {
     bool shader_interlock = false;
     bool image_format_list = false;
     bool external_host = false;
+    // Native Buffer mapping (Android)
+    bool android_buffer_import = false;
+    bool unix_fd_import = false;
 } s_libretro_device_support;
 } // namespace renderer::vulkan
 
@@ -474,6 +481,15 @@ bool libretro_create_vulkan_device(LibretroVulkanDevice &out, VkInstance instanc
             { vk::KHRShaderFloat16Int8ExtensionName, &support.fsr },
             { vk::EXTFragmentShaderInterlockExtensionName, &support.shader_interlock },
             { VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME, &support.rasterized_order_access },
+#ifdef __ANDROID__
+            // Native Buffer mapping, as VKState::create asks for it: Android hardware
+            // buffers (or their fds) imported as guest memory, and their dependencies
+            { VK_KHR_BIND_MEMORY_2_EXTENSION_NAME, &temp },
+            { VK_KHR_SAMPLER_YCBCR_CONVERSION_EXTENSION_NAME, &temp },
+            { VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME, &temp },
+            { VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME, &support.android_buffer_import },
+            { VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME, &support.unix_fd_import },
+#endif
         };
         for (const vk::ExtensionProperties &ext : physical_device.enumerateDeviceExtensionProperties()) {
             auto it = optional_extensions.find(ext.extensionName.data());
@@ -655,14 +671,32 @@ static bool libretro_adopt_device(VKState &s, bool &support_dedicated_allocation
     else
         s.deep_stencil_use = vk::Format::eD16Unorm;
 
+    // as VKState::create: without a host-cached memory type guest atomics fault (SIGBUS)
+    // on remapped memory, so only Double Buffer is offered then
+    bool has_cached_host_memory = false;
+    for (uint32_t i = 0; i < s.physical_device_memory.memoryTypeCount; i++) {
+        const vk::MemoryPropertyFlags f = s.physical_device_memory.memoryTypes[i].propertyFlags;
+        if ((f & vk::MemoryPropertyFlagBits::eHostVisible) && (f & vk::MemoryPropertyFlagBits::eHostCoherent) && (f & vk::MemoryPropertyFlagBits::eHostCached))
+            has_cached_host_memory = true;
+    }
+    if (!has_cached_host_memory)
+        LOG_WARN("No host-cached memory type: guest atomics would fault (SIGBUS) on remapped memory, so only Double Buffer mapping is offered");
+
     s.supported_mapping_methods_mask = (1 << static_cast<int>(MappingMethod::Disabled));
     s.mapping_method = MappingMethod::Disabled;
     if (support.buffer_device_address) {
         s.mapping_method = MappingMethod::DoubleBuffer;
         s.supported_mapping_methods_mask |= (1 << static_cast<int>(MappingMethod::DoubleBuffer));
-        s.supported_mapping_methods_mask |= (1 << static_cast<int>(MappingMethod::PageTable));
+        if (has_cached_host_memory)
+            s.supported_mapping_methods_mask |= (1 << static_cast<int>(MappingMethod::PageTable));
         if (support.external_host)
             s.supported_mapping_methods_mask |= (1 << static_cast<int>(MappingMethod::ExernalHost));
+#ifdef __ANDROID__
+        s.support_android_buffer_import = support.android_buffer_import;
+        s.support_unix_fd_import = support.unix_fd_import;
+        if ((support.android_buffer_import || support.unix_fd_import) && has_cached_host_memory)
+            s.supported_mapping_methods_mask |= (1 << static_cast<int>(MappingMethod::NativeBuffer));
+#endif
     }
     return true;
 }
@@ -1504,7 +1538,7 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
         request_mapping = MappingMethod::ExernalHost;
     else if (config_mapping == "page-table")
         request_mapping = MappingMethod::PageTable;
-#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
+#ifdef __ANDROID__
     else if (config_mapping == "native-buffer")
         request_mapping = MappingMethod::NativeBuffer;
 #endif
@@ -1524,7 +1558,7 @@ void VKState::late_init(const Config &cfg, const std::string_view game_id, MemSt
 
     features.force_full_precision = cfg.force_full_precision;
 
-#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
+#ifdef __ANDROID__
     if (mapping_method == MappingMethod::NativeBuffer) {
         // dynamically load the symbols
         void *libandroid = dlopen("libandroid.so", RTLD_LAZY);
@@ -1682,7 +1716,7 @@ void VKState::cleanup() {
         if (auto *ext = std::get_if<ExternalBuffer>(&mapping.buffer_impl)) {
             device.destroyBuffer(mapping.buffer);
             device.freeMemory(ext->memory);
-#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
+#ifdef __ANDROID__
             if (mapping_method == MappingMethod::NativeBuffer && ext->extra) {
                 AHardwareBuffer *hardware_buffer = reinterpret_cast<AHardwareBuffer *>(ext->extra);
                 _AHardwareBuffer_unlock(hardware_buffer, nullptr);
@@ -1693,7 +1727,7 @@ void VKState::cleanup() {
         }
     }
     mapped_memories.clear();
-#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
+#ifdef __ANDROID__
     trim_native_buffer_cache(0);
 #endif
     buffer_trapping.trapped_buffers.clear();
@@ -2019,7 +2053,7 @@ void VKState::set_screen_filter(const std::string_view &filter) {
     renderer::send_single_command(*this, nullptr, renderer::CommandOpcode::SetScreenFilter, false, new std::string(filter));
 }
 
-#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
+#ifdef __ANDROID__
 [[maybe_unused]] static bool range_overlaps_module_segment(KernelState *kernel, Address addr, uint32_t size) {
     if (!kernel)
         return true;
@@ -2125,7 +2159,7 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
 
     switch (mapping_method) {
     case MappingMethod::NativeBuffer: {
-#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
+#ifdef __ANDROID__
         static std::atomic<bool> ahb_atomics_broken{ false };
         const bool device_atomics_broken = ahb_atomics_broken.load(std::memory_order_relaxed);
         // Once a device is known to fault atomics on AHB mappings all ranges go page-table
@@ -2413,7 +2447,7 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
     return true;
 }
 
-#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
+#ifdef __ANDROID__
 void VKState::release_cached_native_buffer(CachedNativeBuffer &cached) {
     device.destroyBuffer(cached.mapping.buffer);
     if (auto *ext = std::get_if<ExternalBuffer>(&cached.mapping.buffer_impl)) {
@@ -2535,7 +2569,7 @@ void VKState::unmap_memory(MemState &mem, Ptr<void> address) {
         buffer_trapping.remove_range(address.address(), address.address() + ite->second.size);
         break;
 
-#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
+#ifdef __ANDROID__
     case MappingMethod::NativeBuffer: {
         uint8_t *mapped_location = address.cast<uint8_t>().get(mem);
         remove_external_mapping(mem, mapped_location, ite->second.size);

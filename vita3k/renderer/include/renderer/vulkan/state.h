@@ -106,7 +106,7 @@ struct VKState : public renderer::State {
     uint64_t submit_serial = 0;
     std::atomic<uint64_t> completed_serial{ 0 };
 
-#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
+#ifdef __ANDROID__
     struct CachedNativeBuffer {
         MappedMemory mapping;
         void *mapped_location;
@@ -156,9 +156,12 @@ struct VKState : public renderer::State {
     bool surface_sync_clamp_rt = true;
     LinuxSurfaceType linux_surface_type = LinuxSurfaceType::Unknown;
 
-#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
+#ifdef __ANDROID__
+    // Native Buffer mapping, in the libretro core too when it made RetroArch's device
     bool support_android_buffer_import = false;
     bool support_unix_fd_import = false;
+#endif
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     // set before create(): this session runs on the system driver whatever custom driver is selected
     bool ignore_custom_driver = false;
     // set by create() when the selected custom driver could not make the swapchain (its objects are already freed)

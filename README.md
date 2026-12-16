@@ -8,7 +8,7 @@ All of Vita3K+'s fixes up to v1.4 are in it. Its v1.5 is not released yet; its f
 
 ## Downloads
 
-Every push to the `vita3k-plus` branch is built in [Actions](../../actions/workflows/libretro.yml), for Android (arm64, x86_64), Linux, Windows and macOS; the builds are the artifacts of a run, and downloading them needs a GitHub login.
+Every push to the `vita3k-plus` branch is built in [Actions](../../actions/workflows/libretro.yml), for Android (arm64, x86_64), Linux, Windows and macOS, and makes a draft release, *Vita3K+ core (latest build)*, with a zip per platform laid out as RetroArch's folders (`cores/`, `info/`, `system/vita3k-plus/`). Drafts are seen only by the repository's owner and collaborators; the builds are also the artifacts of the run.
 
 ## GPU drivers
 
@@ -23,6 +23,7 @@ These are core options, with Vita3K+'s defaults:
 - **Cheats** (CPU, on): Vita3K+'s cheat codes, from `system/vita3k-plus/cheats/<title ID>.psv` (or `.txt`).
 - **Force Full Precision**, **Disable Rasterization Order Access**, **Disable Programmable Blending** (GPU, off) and **Clamp Surface Sync to Render Target** (GPU, on): Vita3K+'s renderer workarounds.
 - **High Accuracy Rendering** is on by default, as in Vita3K+.
+- **Memory Mapping**: Page Table on Android and External Host on Windows by default, as in Vita3K+. Native Buffer (Android), which Vita3K+ recommends with Turnip for Killzone's shadows, is offered when the core made RetroArch's Vulkan device with Android's hardware buffer extensions. With Qualcomm's own driver, Page Table and Native Buffer run as Double Buffer.
 
 Vita3K+'s per-game fixes (FIFA's and Silent Hill's file loading delay, the fixes keyed to a title) apply by themselves, as in Vita3K+.
 

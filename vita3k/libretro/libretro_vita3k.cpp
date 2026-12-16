@@ -716,9 +716,11 @@ static std::string canonical_memory_mapping_option(const char *value) {
         token = "external-host";
     if (token == "pagetable")
         token = "page-table";
+    if (token == "nativebuffer")
+        token = "native-buffer";
 
     if (token != "disabled" && token != "double-buffer" && token != "external-host"
-        && token != "page-table")
+        && token != "page-table" && token != "native-buffer")
         token = "double-buffer";
     return token;
 }
@@ -1838,6 +1840,9 @@ static void request_guest_shutdown(EmuEnvState &emuenv, const char *reason) {
     // ports are stopped, which upstream's shutdown_app_runtime does first too
     emuenv.audio.stop_all_ports();
 
+    // the FPS hack's half-vblank thread first: it wakes guest threads
+    libretro_vblank_stop();
+
     // GXM stopped before the guest threads, in upstream's order
     // (shutdown_app_runtime: gxm::shutdown, then process_exit): it wakes the
     // display thread and everything waiting on GXM sync objects
@@ -2034,6 +2039,9 @@ static void close_content() {
 // The emulator goes, its memory with it; that memory's fault handler (mem.cpp)
 // goes first, as RetroArch's process (and any later crash in it) outlives the game
 static void drop_emuenv() {
+    // the half-vblank thread holds the display it is going to free (already stopped
+    // after a guest shutdown; this is for the loads that fail before one)
+    libretro_vblank_stop();
     if (libretro.emuenv)
         unregister_access_violation_handler();
     libretro.emuenv.reset();

@@ -18,6 +18,8 @@
 #include <algorithm>
 #include <cpu/functions.h>
 #include <cstring>
+#include <chrono>
+#include <condition_variable>
 #include <thread>
 
 #ifdef _WIN32
@@ -552,11 +554,75 @@ void start_sync_thread(EmuEnvState &emuenv) {
 }
 
 #ifdef BUILD_LIBRETRO
+// Under the FPS hack, a pad read made for 30 fps waits for half a vblank only
+// (wake_at_half_vblank), as vblank_sync_thread wakes it halfway through each one.
+// retro_run ticks once a frame, so this thread wakes those halfway between two
+// ticks, half the time the last two ticks were apart.
+namespace {
+std::mutex half_vblank_mutex;
+std::condition_variable half_vblank_cond;
+std::thread half_vblank_thread;
+bool half_vblank_stop = false;
+uint64_t tick_serial = 0;
+std::chrono::steady_clock::time_point last_tick;
+std::chrono::microseconds tick_interval{ 16667 };
+} // namespace
+
+static void half_vblank_loop(DisplayState *display) {
+    std::unique_lock<std::mutex> lock(half_vblank_mutex);
+    uint64_t seen = tick_serial;
+    while (!half_vblank_stop) {
+        half_vblank_cond.wait(lock, [&] { return half_vblank_stop || tick_serial != seen; });
+        if (half_vblank_stop)
+            break;
+        seen = tick_serial;
+        if (!display->fps_hack)
+            continue;
+        const auto due = last_tick + tick_interval / 2;
+        // the next tick (or the core closing) comes first: no half sample this frame
+        if (half_vblank_cond.wait_until(lock, due, [&] { return half_vblank_stop || tick_serial != seen; }))
+            continue;
+        lock.unlock();
+        wake_half_vblank_waiters(*display);
+        lock.lock();
+    }
+}
+
 // One vblank for retro_run to call once a frame instead of the thread's timer.
-// There is no half-vblank tick between frames here, so under the FPS hack a pad
-// read made for 30 fps gets one sample a frame, woken with the others.
 void libretro_vblank_tick(EmuEnvState &emuenv) {
     vblank_tick(emuenv);
+
+    {
+        const std::lock_guard<std::mutex> lock(half_vblank_mutex);
+        const auto now = std::chrono::steady_clock::now();
+        if (last_tick != std::chrono::steady_clock::time_point{}) {
+            // a frame the frontend held (menu, pause) is not a frame interval
+            const auto interval = std::chrono::duration_cast<std::chrono::microseconds>(now - last_tick);
+            if (interval >= std::chrono::milliseconds(4) && interval <= std::chrono::milliseconds(50))
+                tick_interval = interval;
+        }
+        last_tick = now;
+        tick_serial++;
+        if (!half_vblank_thread.joinable()) {
+            half_vblank_stop = false;
+            half_vblank_thread = std::thread(half_vblank_loop, &emuenv.display);
+        }
+    }
+    half_vblank_cond.notify_all();
+}
+
+void libretro_vblank_stop() {
+    {
+        const std::lock_guard<std::mutex> lock(half_vblank_mutex);
+        half_vblank_stop = true;
+    }
+    half_vblank_cond.notify_all();
+    if (half_vblank_thread.joinable())
+        half_vblank_thread.join();
+    const std::lock_guard<std::mutex> lock(half_vblank_mutex);
+    half_vblank_stop = false;
+    last_tick = {};
+    tick_interval = std::chrono::microseconds(16667);
 }
 #endif
 

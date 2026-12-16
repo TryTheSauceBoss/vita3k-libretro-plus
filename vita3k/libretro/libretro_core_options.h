@@ -247,8 +247,9 @@ struct retro_core_option_v2_definition option_defs_us[] = {
         },
         "enabled"
     },
-    // Native Buffer is left out: the core draws into RetroArch's device, which
-    // has no Android hardware buffer import. On a Mali GPU (moto g05, Dragon's
+    // Native Buffer (Android) needs the core to have made RetroArch's device,
+    // with the hardware buffer extensions; otherwise the renderer takes the best
+    // mapping it can. On a Mali GPU (moto g05, Dragon's
     // Crown) Page Table garbled the picture in upstream's code (sco8487,
     // 4.11.2026); Double Buffer is the one for Mali. With Qualcomm's own driver,
     // Vita3K+ runs Page Table as Double Buffer by itself (its driver crashes on it).
@@ -256,7 +257,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
         "vita3k_memory_mapping",
         "Memory Mapping (Vulkan)",
         NULL,
-        "GPU memory mapping method. Higher methods improve performance but require GPU support. With Qualcomm's own Adreno driver, Page Table runs as Double Buffer (it needs Turnip); on Mali GPUs use Double Buffer.",
+        "GPU memory mapping method. Higher methods improve performance but require GPU support. Native Buffer (Android): Vita3K+ recommends it with Turnip, for Killzone's shadows. With Qualcomm's own Adreno driver, Page Table and Native Buffer run as Double Buffer (they need Turnip); on Mali GPUs use Double Buffer.",
         NULL,
         "gpu",
         {
@@ -264,6 +265,9 @@ struct retro_core_option_v2_definition option_defs_us[] = {
             { "double-buffer", "Double Buffer" },
             { "external-host", "External Host" },
             { "page-table", "Page Table" },
+#ifdef __ANDROID__
+            { "native-buffer", "Native Buffer" },
+#endif
             { NULL, NULL },
         },
         // Vita3K+'s defaults, which it recommends for the best compatibility:
