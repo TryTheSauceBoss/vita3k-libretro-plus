@@ -19,8 +19,8 @@
 
 #include <util/warning.h>
 
-// The libretro core draws into RetroArch's device and has no Android surface or
-// hardware buffers of its own; libretro.h's Vulkan header comes first, without them
+// The libretro core on Android has VK_USE_PLATFORM_ANDROID_KHR from the build for
+// every file (CMakeLists.txt), as libretro.h's Vulkan header may come first
 #if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
 #define VK_USE_PLATFORM_ANDROID_KHR
 #elif defined(__APPLE__)

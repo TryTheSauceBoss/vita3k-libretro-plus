@@ -62,6 +62,13 @@ if(NOT BUILD_LIBRETRO)
 	message(FATAL_ERROR "This repository builds the Vita3K libretro core only; the standalone Vita3K is at github.com/Vita3K/Vita3K")
 endif()
 
+# Android: the Vulkan headers with Android's hardware buffers, for Native Buffer
+# mapping. Set for every file, as it changes the layout of Vulkan-Hpp's dispatcher,
+# and libretro.h's Vulkan header may come before vkutil.h's in a file.
+if(ANDROID)
+	add_compile_definitions(VK_USE_PLATFORM_ANDROID_KHR)
+endif()
+
 if("${CMAKE_CXX_COMPILER_LAUNCHER}" STREQUAL "")
 	find_program(CCACHE_PROGRAM ccache)
 	if(CCACHE_PROGRAM)
