@@ -41,7 +41,7 @@
 #endif
 #endif
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
 #include <SDL3/SDL_vulkan.h>
 #include <jni.h>
 
@@ -76,7 +76,7 @@ ScreenRenderer::ScreenRenderer(VKState &state)
 
 bool ScreenRenderer::create() {
     if (this->surface) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
         SDL_Vulkan_DestroySurface(state.instance, this->surface, nullptr);
 #else
         state.instance.destroySurfaceKHR(this->surface);
@@ -111,7 +111,7 @@ bool ScreenRenderer::create() {
         surface_created = true;
 #endif
     } else if (const auto *handle = std::get_if<renderer::AndroidDisplayHandle>(&display_handle)) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
         if (!handle->window) {
             LOG_WARN("Android SDL window is not ready yet; deferring Vulkan surface recreation");
             return false;
@@ -326,7 +326,7 @@ void ScreenRenderer::create_swapchain() {
                 throw;
             LOG_WARN("The driver refused a swapchain with storage usage ({}); trying again without it, FSR will blit its output", error.what());
             swapchain_storage_refused = true;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
             const bool new_surface = true;
 #else
             const bool new_surface = error.code() == vk::Result::eErrorSurfaceLostKHR;
@@ -448,7 +448,7 @@ void ScreenRenderer::cleanup() {
 
     command_buffers.clear();
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     SDL_Vulkan_DestroySurface(state.instance, surface, nullptr);
 #else
     state.instance.destroy(surface);
@@ -766,7 +766,7 @@ bool ScreenRenderer::ensure_swapchain() {
         return false;
 
     if (!need_rebuild && !need_surface_recreate && swapchain) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
         const bool surface_changed = android_surface_changed();
 #else
         constexpr bool surface_changed = false;
@@ -859,7 +859,7 @@ bool ScreenRenderer::surface_matches_window_size() {
     }
     if (surface_extent.width == std::numeric_limits<uint32_t>::max() || surface_extent != extent)
         return false;
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     // a window of the other orientation is a rotation the swapchain has not followed (it's never a scaling difference)
     if ((window_size.width > window_size.height) != (extent.width > extent.height))
         return false;
@@ -869,7 +869,7 @@ bool ScreenRenderer::surface_matches_window_size() {
     return true;
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
 bool ScreenRenderer::android_surface_changed() {
     if (--surface_check_countdown > 0)
         return false;

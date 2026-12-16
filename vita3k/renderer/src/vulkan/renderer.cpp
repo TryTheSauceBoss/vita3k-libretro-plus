@@ -1434,7 +1434,7 @@ bool VKState::create(std::unique_ptr<renderer::State> &state, const Config &conf
 #ifndef BUILD_LIBRETRO
     // the core shows frames through RetroArch, without a swapchain of its own
     if (!screen_renderer.setup()) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
         if (custom_driver_requested) {
             cleanup_failed_create();
             custom_driver_cannot_present = true;
@@ -1556,7 +1556,7 @@ void VKState::log_gpu_configuration(const Config &cfg) {
     LOG_INFO("  device: {} (type {}, vendor 0x{:X}, device 0x{:X})", physical_device_properties.deviceName.data(),
         vk::to_string(physical_device_properties.deviceType), physical_device_properties.vendorID,
         physical_device_properties.deviceID);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     LOG_INFO("  android device: {}", android_driver::device_summary());
 #endif
     LOG_INFO("  api version: {}.{}.{}  driver version: 0x{:X}",
@@ -1693,7 +1693,7 @@ void VKState::cleanup() {
         }
     }
     mapped_memories.clear();
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     trim_native_buffer_cache(0);
 #endif
     buffer_trapping.trapped_buffers.clear();
@@ -2019,7 +2019,7 @@ void VKState::set_screen_filter(const std::string_view &filter) {
     renderer::send_single_command(*this, nullptr, renderer::CommandOpcode::SetScreenFilter, false, new std::string(filter));
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
 [[maybe_unused]] static bool range_overlaps_module_segment(KernelState *kernel, Address addr, uint32_t size) {
     if (!kernel)
         return true;
@@ -2413,7 +2413,7 @@ bool VKState::map_memory(MemState &mem, Ptr<void> address, uint32_t size) {
     return true;
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
 void VKState::release_cached_native_buffer(CachedNativeBuffer &cached) {
     device.destroyBuffer(cached.mapping.buffer);
     if (auto *ext = std::get_if<ExternalBuffer>(&cached.mapping.buffer_impl)) {

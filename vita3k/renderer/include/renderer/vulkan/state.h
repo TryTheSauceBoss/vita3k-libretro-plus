@@ -106,7 +106,7 @@ struct VKState : public renderer::State {
     uint64_t submit_serial = 0;
     std::atomic<uint64_t> completed_serial{ 0 };
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) && !defined(BUILD_LIBRETRO)
     struct CachedNativeBuffer {
         MappedMemory mapping;
         void *mapped_location;
