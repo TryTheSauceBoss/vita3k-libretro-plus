@@ -89,7 +89,7 @@ static std::string label_of(const app::User &user) {
 
 // account_name.txt: a comment, then "<id> = <name>" for each user there is
 static void write_names_file(const EmuEnvState &emuenv) {
-    std::ofstream out(names_file(emuenv).string(), std::ios::trunc);
+    fs::ofstream out(names_file(emuenv).string(), std::ios::trunc);
     out << "# Account names. One line per account: <id> = <name>, the name up to " << NAME_MAX_CHARS << " characters.\n";
     out << "# Change a name here and the account has it the next time a game starts.\n";
     out << "# This file is written again at each start with the accounts there are.\n";
@@ -99,7 +99,7 @@ static void write_names_file(const EmuEnvState &emuenv) {
 
 // The names in account_name.txt given to the users they name
 static void apply_names_file(EmuEnvState &emuenv) {
-    std::ifstream in(names_file(emuenv).string());
+    fs::ifstream in(names_file(emuenv).string());
     if (!in)
         return;
     std::string line;

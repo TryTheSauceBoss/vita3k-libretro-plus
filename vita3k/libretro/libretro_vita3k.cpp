@@ -167,7 +167,7 @@ extern const char g_vita3k_bundled_version[];
 static void install_bundled_files(const fs::path &pref_path) {
     const fs::path version_file = pref_path / "bundled_files.txt";
     {
-        std::ifstream in(version_file.string());
+        fs::ifstream in(version_file.string());
         std::string had;
         std::getline(in, had);
         if (had == g_vita3k_bundled_version)
@@ -205,7 +205,7 @@ static void install_bundled_files(const fs::path &pref_path) {
             ok = false;
             continue;
         }
-        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        fs::ofstream out(path, std::ios::binary | std::ios::trunc);
         out.write(static_cast<const char *>(data), static_cast<std::streamsize>(size));
         mz_free(data);
         if (out)
@@ -217,7 +217,7 @@ static void install_bundled_files(const fs::path &pref_path) {
 
     // Written only when all went in, so that a start cut short tries again
     if (ok) {
-        std::ofstream out(version_file.string(), std::ios::trunc);
+        fs::ofstream out(version_file.string(), std::ios::trunc);
         out << g_vita3k_bundled_version << "\n";
     }
     lr_log(RETRO_LOG_INFO, "Unpacked the %u files compiled into the core (data, built-in shaders, icons) into %s\n",
@@ -2675,7 +2675,7 @@ static void offer_storage_locations(const fs::path &system_dir) {
 static void start_load_job(bool close_first) {
     const std::string from = close_first ? libretro.vita_dir : [] {
         std::string last;
-        std::ifstream in(storage_note());
+        fs::ifstream in(storage_note());
         std::getline(in, last);
         return last;
     }();
@@ -2761,7 +2761,7 @@ static void start_load_job(bool close_first) {
                 move_storage(move ? fs_utils::utf8_to_path(from) : fs::path(), storage_path, system_dir,
                     lazy_pkg::holes_supported(storage_path / "ux0"));
             {
-                std::ofstream note(storage_note(), std::ios::trunc);
+                fs::ofstream note(storage_note(), std::ios::trunc);
                 note << libretro.vita_dir << '\n';
             }
             offer_storage_locations(system_dir);

@@ -174,7 +174,7 @@ public:
 
     // An entry's bytes, as they are on the console: still PFS-encrypted where the game is
     bool write_entry(const Entry &e, const fs::path &to, std::uint64_t length) {
-        std::ofstream out(to, std::ios::binary | std::ios::trunc);
+        fs::ofstream out(to, std::ios::binary | std::ios::trunc);
         if (!out)
             return false;
         std::vector<std::uint8_t> buf(1024 * 1024);
@@ -762,7 +762,7 @@ void Mount::disk_flush() {
         const fs::path idx = disk_path(name, ".idx");
         const fs::path tmp = disk_path(name, ".idx.tmp");
         {
-            std::ofstream out(tmp.string(), std::ios::trunc);
+            fs::ofstream out(tmp.string(), std::ios::trunc);
             for (auto it = f.blocks.begin(); it != f.blocks.end();) {
                 const std::uint32_t first = *it;
                 std::uint32_t last = first;
@@ -800,7 +800,7 @@ Mount::DiskFile &Mount::disk_file(const Pending &p) {
         f.loaded = true;
         // A line a run of blocks, "first-last", or one block alone (as
         // the lists of the builds that wrote a line per block have them)
-        std::ifstream in(disk_path(p, ".idx").string());
+        fs::ifstream in(disk_path(p, ".idx").string());
         std::string line;
         while (std::getline(in, line)) {
             char *end = nullptr;
@@ -830,7 +830,7 @@ std::uint64_t Mount::block_bytes_of(const Pending &p) const {
 bool Mount::disk_read(const Pending &p, std::uint32_t index, std::uint64_t at, std::vector<std::uint8_t> &out) {
     if (cache_dir.empty() || !disk_file(p).blocks.count(index))
         return false;
-    std::ifstream in(disk_path(p, ".bin").string(), std::ios::binary);
+    fs::ifstream in(disk_path(p, ".bin").string(), std::ios::binary);
     in.seekg(static_cast<std::streamoff>(at));
     in.read(reinterpret_cast<char *>(out.data()), static_cast<std::streamsize>(out.size()));
     return static_cast<std::size_t>(in.gcount()) == out.size();
@@ -845,7 +845,7 @@ void Mount::disk_write(const Pending &p, std::uint32_t index, std::uint64_t at, 
     const fs::path bin = disk_path(p, ".bin");
     fs_error_code ec;
     if (!fs::exists(bin, ec)) {
-        { std::ofstream create(bin.string(), std::ios::binary); }
+        { fs::ofstream create(bin.string(), std::ios::binary); }
         mark_sparse(bin);
         f.sparse_checked = true;
     } else if (!f.sparse_checked) {
@@ -863,7 +863,7 @@ void Mount::disk_write(const Pending &p, std::uint32_t index, std::uint64_t at, 
         }
     }
     {
-        std::fstream out(bin.string(), std::ios::binary | std::ios::in | std::ios::out);
+        fs::fstream out(bin.string(), std::ios::binary | std::ios::in | std::ios::out);
         if (!out)
             return;
         out.seekp(static_cast<std::streamoff>(at));
@@ -974,7 +974,7 @@ bool Mount::materialize(Pending &p) {
     const fs::path host = app_host / p.entry->name;
     const fs::path part = fs_utils::path_concat(host, ".part");
     {
-        std::ofstream out(part, std::ios::binary | std::ios::trunc);
+        fs::ofstream out(part, std::ios::binary | std::ios::trunc);
         out.write(reinterpret_cast<const char *>(data.data()), static_cast<std::streamsize>(length));
         if (!out)
             return false;
@@ -989,7 +989,7 @@ bool Mount::stream_to_place(const Pending &p) {
     const fs::path part = fs_utils::path_concat(host, ".part");
     std::uint64_t written = 0;
     {
-        std::ofstream out(part, std::ios::binary | std::ios::trunc);
+        fs::ofstream out(part, std::ios::binary | std::ios::trunc);
         std::vector<std::uint8_t> block;
         for (std::uint32_t index = 0; out && decrypt_block(p, index, block); index++) {
             out.write(reinterpret_cast<const char *>(block.data()), static_cast<std::streamsize>(block.size()));
@@ -1419,13 +1419,13 @@ std::shared_ptr<Mount> build_from(std::unique_ptr<Source> source, const std::str
         const std::string id = source_id + " " + std::to_string(m->source->entries().size());
         std::string had;
         {
-            std::ifstream in(id_file.string());
+            fs::ifstream in(id_file.string());
             std::getline(in, had);
         }
         if (had != id) {
             fs::remove_all(m->cache_dir, ec);
             fs::create_directories(m->cache_dir, ec);
-            std::ofstream out(id_file.string());
+            fs::ofstream out(id_file.string());
             out << id << "\n";
         }
         lr_log(RETRO_LOG_INFO, "PKG: persistent cache in %s\n", m->cache_dir.string().c_str());
@@ -1642,7 +1642,7 @@ unsigned overlay_dir(Mount &game, const fs::path &src_dir, bool skip_pfs) {
         const fs::path to = game.app_host / rel;
         fs::create_directories(to.parent_path(), ec);
         {
-            std::ofstream create(to, std::ios::binary | std::ios::trunc);
+            fs::ofstream create(to, std::ios::binary | std::ios::trunc);
         }
         mark_sparse(to);
         fs::resize_file(to, fs::file_size(it->path(), ec), ec);
@@ -1865,7 +1865,7 @@ bool mount_dlc(const fs::path &pkg_path, const std::string &content_id, const st
     lr_log(RETRO_LOG_INFO, "PKG: DLC %s laid out in %s, read out of its PKG\n", pkg_path.generic_string().c_str(),
         dir.generic_string().c_str());
     fs::create_directories(marker.parent_path(), ec);
-    std::ofstream(marker.string()).put('\n');
+    fs::ofstream(marker.string()).put('\n');
     dlc->marker = marker;
     s_dlcs.push_back(std::move(dlc));
     return true;
@@ -1950,7 +1950,7 @@ static bool probe_holes(const fs::path &dir) {
     constexpr std::uint64_t size = 256 * 1024;
     fs_error_code ec;
     const fs::path probe = dir / "libretro_holes_probe.tmp";
-    { std::ofstream create(probe, std::ios::binary | std::ios::trunc); }
+    { fs::ofstream create(probe, std::ios::binary | std::ios::trunc); }
     mark_sparse(probe);
     fs::resize_file(probe, size, ec);
     // Unknown counts as supported: the modes keep working either way, they only
@@ -1981,7 +1981,7 @@ bool holes_supported(const fs::path &dir) {
     const fs::path note = dir / "libretro_pkg" / "holes";
     const std::string signature = fs_signature(dir);
     if (!signature.empty()) {
-        std::ifstream in(note.string());
+        fs::ifstream in(note.string());
         std::string had, answer;
         std::getline(in, had);
         std::getline(in, answer);
@@ -1990,7 +1990,7 @@ bool holes_supported(const fs::path &dir) {
     }
     const bool holes = probe_holes(dir);
     if (!signature.empty()) {
-        std::ofstream out(note.string(), std::ios::trunc);
+        fs::ofstream out(note.string(), std::ios::trunc);
         out << signature << "\n" << (holes ? "yes" : "no") << "\n";
     }
     lr_log(RETRO_LOG_INFO, "Sparse files on %s: %s\n", dir.string().c_str(), holes ? "yes" : "no");

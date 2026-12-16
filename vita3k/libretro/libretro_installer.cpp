@@ -233,7 +233,7 @@ static bool install_pup_file(const fs::path &pref_path, const fs::path &pup_path
     const fs::path note = pup_install_note(pref_path, pup_kind(pup_path));
     fs_error_code note_ec;
     fs::create_directories(note.parent_path(), note_ec);
-    std::ofstream(note).put('\n');
+    fs::ofstream(note).put('\n');
 
     std::string fw_version;
     try {
@@ -548,7 +548,7 @@ static bool decrypt_nonpdrm_app(const fs::path &install_path, const fs::path &pr
 
     // Save work.bin before decryption (decryption replaces the directory)
     {
-        std::ifstream wf(work_bin.string(), std::ios::binary);
+        fs::ifstream wf(work_bin.string(), std::ios::binary);
         work_bin_data.assign(std::istreambuf_iterator<char>(wf), std::istreambuf_iterator<char>());
     }
 
@@ -556,7 +556,7 @@ static bool decrypt_nonpdrm_app(const fs::path &install_path, const fs::path &pr
     std::string dst_str = install_decrypt_folder(pref_path, install_path).generic_string();
 
     {
-        std::ifstream binfile(work_bin.string(), std::ios::in | std::ios::binary | std::ios::ate);
+        fs::ifstream binfile(work_bin.string(), std::ios::in | std::ios::binary | std::ios::ate);
         app_zRIF = rif2zrif(binfile);
     }
     F00DEncryptorTypes f00d_enc_type = F00DEncryptorTypes::native;
@@ -596,13 +596,13 @@ static bool decrypt_nonpdrm_app(const fs::path &install_path, const fs::path &pr
         // Save as {content_id}.rif (what get_license() expects)
         std::string lic_filename = result.content_id.empty() ? "work.bin" : (result.content_id + ".rif");
         const auto dst_license = license_dir / lic_filename;
-        std::ofstream lf(dst_license.string(), std::ios::binary);
+        fs::ofstream lf(dst_license.string(), std::ios::binary);
         lf.write(reinterpret_cast<const char *>(work_bin_data.data()), work_bin_data.size());
         lr_log(RETRO_LOG_INFO, "License saved to: %s\n", dst_license.generic_string().c_str());
         // Also save as work.bin for compatibility
         const auto dst_workbin = license_dir / "work.bin";
         if (dst_license != dst_workbin) {
-            std::ofstream wf(dst_workbin.string(), std::ios::binary);
+            fs::ofstream wf(dst_workbin.string(), std::ios::binary);
             wf.write(reinterpret_cast<const char *>(work_bin_data.data()), work_bin_data.size());
         }
     } catch (const std::exception &e) {
@@ -702,7 +702,7 @@ static GameInstallResult handle_folder_game(const fs::path &game_path, const fs:
 
     // Read param.sfo
     lr_log(RETRO_LOG_DEBUG, "Reading param.sfo from: %s\n", sfo_path.generic_string().c_str());
-    std::ifstream sfo_file(sfo_path.native(), std::ios::binary);
+    fs::ifstream sfo_file(sfo_path.native(), std::ios::binary);
     if (!sfo_file) {
         lr_log(RETRO_LOG_ERROR, "Failed to open param.sfo: %s\n", sfo_path.generic_string().c_str());
         lr_msg(lr_text("msg_game_info_failed"), 300);
@@ -854,7 +854,7 @@ static bool content_read(const fs::path &path, std::string &out) {
     const std::string p = path.string();
     if (lr_vfs_is_uri(p))
         return lr_vfs_read_file(p, out);
-    std::ifstream in(path, std::ios::in | std::ios::binary);
+    fs::ifstream in(path, std::ios::in | std::ios::binary);
     if (!in)
         return false;
     out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
@@ -891,12 +891,12 @@ static std::string zrif_of_license(const std::string &bytes, const fs::path &pre
     fs_error_code ec;
     fs::create_directories(scratch.parent_path(), ec);
     {
-        std::ofstream out(scratch, std::ios::out | std::ios::binary | std::ios::trunc);
+        fs::ofstream out(scratch, std::ios::out | std::ios::binary | std::ios::trunc);
         out.write(bytes.data(), bytes.size());
     }
     std::string zrif;
     {
-        std::ifstream bin(scratch.string(), std::ios::in | std::ios::binary | std::ios::ate);
+        fs::ifstream bin(scratch.string(), std::ios::in | std::ios::binary | std::ios::ate);
         if (bin)
             zrif = rif2zrif(bin);
     }
@@ -1011,7 +1011,7 @@ static void mark_lazy_run(const fs::path &pref_path, const std::string &title_id
     const fs::path marker = lazy_marker(pref_path, title_id);
     fs_error_code ec;
     fs::create_directories(marker.parent_path(), ec);
-    std::ofstream(marker).put('\n');
+    fs::ofstream(marker).put('\n');
 }
 
 // A license where the console keeps it, ux0/license/<title id>/<content id>.rif,
@@ -1022,7 +1022,7 @@ static void write_license(const fs::path &pref_path, const std::string &title_id
     const fs::path lic_dir = pref_path / "ux0" / "license" / title_id;
     fs_error_code ec;
     fs::create_directories(lic_dir, ec);
-    std::ofstream lic((lic_dir / (content_id + ".rif")).string(), std::ios::binary);
+    fs::ofstream lic((lic_dir / (content_id + ".rif")).string(), std::ios::binary);
     zrif2rif(zrif, lic);
 }
 
@@ -1147,7 +1147,7 @@ static void mark_forced_install(const fs::path &pref_path, const std::string &ti
         return;
     fs_error_code ec;
     fs::create_directories(pref_path / "ux0" / "libretro_pkg", ec);
-    std::ofstream(manual_install_mark(pref_path, title_id, dlc_id)) << source.string() << '\n';
+    fs::ofstream(manual_install_mark(pref_path, title_id, dlc_id)) << source.string() << '\n';
     drop_shelved_copy(pref_path, title_id, dlc_id);
 }
 
@@ -1263,7 +1263,7 @@ static fs::path titles_file(const fs::path &pref_path) {
 }
 static std::map<std::string, TitleRecord> load_titles(const fs::path &pref_path) {
     std::map<std::string, TitleRecord> titles;
-    std::ifstream in(titles_file(pref_path).string());
+    fs::ifstream in(titles_file(pref_path).string());
     std::string line;
     while (std::getline(in, line)) {
         std::vector<std::string> f;
@@ -1294,7 +1294,7 @@ static void save_titles(const fs::path &pref_path, const std::map<std::string, T
     fs::create_directories(titles_file(pref_path).parent_path(), ec);
     const fs::path tmp = titles_file(pref_path).string() + ".tmp";
     {
-        std::ofstream out(tmp.string(), std::ios::trunc);
+        fs::ofstream out(tmp.string(), std::ios::trunc);
         for (const auto &[id, r] : titles)
             out << id << '\t' << static_cast<long long>(r.first_seen) << '\t' << r.mode << '\t' << r.size << '\t'
                 << static_cast<long long>(r.last_played) << '\t' << r.name << '\n';
@@ -1341,7 +1341,7 @@ static int user_data_choice() {
 }
 
 static int noted_user_data(const fs::path &note) {
-    std::ifstream in(note.string());
+    fs::ifstream in(note.string());
     int choice = USER_DATA_NONE;
     in >> choice;
     return in ? choice & (USER_DATA_SAVES | USER_DATA_TROPHIES) : USER_DATA_NONE;
@@ -1359,14 +1359,14 @@ void record_title_user_data(const fs::path &pref_path, const std::string &title_
         text += "trophy " + id + "\n";
     const fs::path note = user_data_note(pref_path, title_id);
     {
-        std::ifstream in(note.string(), std::ios::binary);
+        fs::ifstream in(note.string(), std::ios::binary);
         const std::string old((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         if (old == text)
             return;
     }
     fs_error_code ec;
     fs::create_directories(note.parent_path(), ec);
-    std::ofstream(note, std::ios::binary | std::ios::trunc) << text;
+    fs::ofstream(note, std::ios::binary | std::ios::trunc) << text;
 }
 
 // Every account's saves or trophies of a title. Without a note (a title last
@@ -1379,7 +1379,7 @@ static void remove_user_data(const fs::path &pref_path, const std::string &title
     fs_error_code ec;
     std::vector<std::string> savedata, trophies;
     {
-        std::ifstream in(user_data_note(pref_path, title_id).string());
+        fs::ifstream in(user_data_note(pref_path, title_id).string());
         std::string kind, name;
         while (in >> kind >> name)
             if (name != "." && name != ".." && name.find_first_of("/\\") == std::string::npos)
@@ -1605,14 +1605,14 @@ static bool copy_file_sparse(const fs::path &src, const fs::path &dst) {
     const bool sparse = lazy_pkg::disk_size(src) < size;
     fs::create_directories(dst.parent_path(), ec);
     {
-        std::ofstream create(dst, std::ios::binary | std::ios::trunc);
+        fs::ofstream create(dst, std::ios::binary | std::ios::trunc);
         if (!create)
             return false;
     }
     if (sparse)
         lazy_pkg::make_sparse(dst);
-    std::ifstream in(src, std::ios::binary);
-    std::fstream out(dst, std::ios::binary | std::ios::in | std::ios::out);
+    fs::ifstream in(src, std::ios::binary);
+    fs::fstream out(dst, std::ios::binary | std::ios::in | std::ios::out);
     if (!in || !out)
         return false;
     std::vector<char> buf(1 << 20);
@@ -1767,7 +1767,7 @@ bool move_storage(const fs::path &from_hint, const fs::path &to, const fs::path 
     std::set<std::string> done;
     bool copied = false;
     {
-        std::ifstream in(journal);
+        fs::ifstream in(journal);
         std::string line;
         while (std::getline(in, line)) {
             if (line.rfind("from\t", 0) == 0)
@@ -1785,7 +1785,7 @@ bool move_storage(const fs::path &from_hint, const fs::path &to, const fs::path 
     lr_load_progress(lr_text("msg_moving_data"));
     fs::create_directories(to, ec);
     const bool fresh = !fs::exists(journal, ec);
-    std::ofstream log(journal, std::ios::app);
+    fs::ofstream log(journal, std::ios::app);
     if (fresh)
         log << "from\t" << fs_utils::path_to_utf8(from) << "\n" << std::flush;
     lr_log(RETRO_LOG_INFO, "Storage move: %s -> %s%s\n", fs_utils::path_to_utf8(from).c_str(), fs_utils::path_to_utf8(to).c_str(),
@@ -2238,7 +2238,7 @@ static ContentPlan plan_content(const fs::path &pkg_path, const std::string &tit
                    return !u.path.empty() && u.version == info.app_version; })) {
             std::string marker_name;
             {
-                std::ifstream note(patch_marker_note(pref_path, title_id));
+                fs::ifstream note(patch_marker_note(pref_path, title_id));
                 std::getline(note, marker_name);
             }
             if (!marker_name.empty())
@@ -2418,7 +2418,7 @@ static ContentPlan plan_content(const fs::path &pkg_path, const std::string &tit
     if (!updates.empty()) {
         std::string last;
         {
-            std::ifstream note(update_choice_note(pref_path, title_id).string());
+            fs::ifstream note(update_choice_note(pref_path, title_id).string());
             std::getline(note, last);
         }
         if (!last.empty() && last != "none"
@@ -2505,7 +2505,7 @@ static ContentPlan plan_content(const fs::path &pkg_path, const std::string &tit
             continue;
         const fs::path note = pref_path / "ux0" / "libretro_pkg" / ("manual_" + option.key.substr(sizeof("vita3k_zinstall_") - 1));
         fs::create_directories(note.parent_path(), ec);
-        std::ofstream(note).put('\n');
+        fs::ofstream(note).put('\n');
     }
 
     for (const Dlc &dlc : dlcs) {
@@ -2538,14 +2538,14 @@ static ContentPlan plan_content(const fs::path &pkg_path, const std::string &tit
     const std::string version = value_of(update_key);
     {
         fs::create_directories(update_choice_note(pref_path, title_id).parent_path(), ec);
-        std::ofstream(update_choice_note(pref_path, title_id).string()) << version << "\n";
+        fs::ofstream(update_choice_note(pref_path, title_id).string()) << version << "\n";
     }
     if (!patch_version.empty() && version != patch_version) {
         move_dir(patch, patch_shelf(pref_path, title_id, patch_version));
         // The marker of the PKG it was installed from, by the name noted then
         std::string marker_name;
         {
-            std::ifstream note(patch_marker_note(pref_path, title_id));
+            fs::ifstream note(patch_marker_note(pref_path, title_id));
             std::getline(note, marker_name);
         }
         fs::remove(patch_marker_note(pref_path, title_id), ec);
@@ -2607,7 +2607,7 @@ bool content_options_changed(bool *removal_changed) {
         if (s_content_value(key) == "enabled") {
             if (!fs::exists(note, ec) || noted_user_data(note) != user_data) {
                 fs::create_directories(note.parent_path(), ec);
-                std::ofstream(note, std::ios::trunc) << user_data << '\n';
+                fs::ofstream(note, std::ios::trunc) << user_data << '\n';
             }
         } else if (fs::exists(note, ec))
             fs::remove(note, ec);
@@ -2694,7 +2694,7 @@ void content_closed() {
             move_dir(patch, patch_shelf(pref_path, title_id, info.app_version));
             std::string marker_name;
             {
-                std::ifstream note(patch_marker_note(pref_path, title_id));
+                fs::ifstream note(patch_marker_note(pref_path, title_id));
                 std::getline(note, marker_name);
             }
             fs::remove(patch_marker_note(pref_path, title_id), ec);
@@ -3042,7 +3042,7 @@ static GameInstallResult handle_pkg_game(const fs::path &pkg_path, const fs::pat
     }
 
     fs::create_directories(marker.parent_path());
-    std::ofstream(marker).put('\n');
+    fs::ofstream(marker).put('\n');
 
     result.title_id = emuenv->app_info.app_title_id;
     result.title = emuenv->app_info.app_title;
@@ -3061,7 +3061,7 @@ static GameInstallResult handle_pkg_game(const fs::path &pkg_path, const fs::pat
         else if (is_dlc && result.content_id.size() > 20)
             note = manual_dlc_note(pref_path, result.title_id, result.content_id.substr(20));
         if (!note.empty())
-            std::ofstream(note).put('\n');
+            fs::ofstream(note).put('\n');
         mark_forced_install(pref_path, result.title_id, result.category, result.content_id, pkg_path);
     }
 
@@ -3069,7 +3069,7 @@ static GameInstallResult handle_pkg_game(const fs::path &pkg_path, const fs::pat
     // files when the game starts, installed or run from its PKG; the note says
     // which install it was, for when it goes
     if (result.category.find("gp") != std::string::npos) {
-        std::ofstream(patch_marker_note(pref_path, result.title_id)) << marker.filename().string() << '\n';
+        fs::ofstream(patch_marker_note(pref_path, result.title_id)) << marker.filename().string() << '\n';
         if (!game_installed) {
             lr_log(RETRO_LOG_INFO, "Update %s installed in ux0/patch/%s, laid over the game when it starts\n",
                 result.title.c_str(), result.title_id.c_str());
